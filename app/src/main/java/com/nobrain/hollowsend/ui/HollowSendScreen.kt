@@ -21,13 +21,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -57,13 +68,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
 fun HollowSendScreen(
     isNativeLoaded: Boolean,
     listenPort: Int?,
-    sharedUris: List<Uri>,
+    stagedFiles: List<AndroidStagedFileUi>,
     peers: List<AndroidPeerUi>,
     trustedPeers: List<AndroidTrustedPeerUi>,
     transfers: List<AndroidTransferProgressUi>,
@@ -72,6 +84,7 @@ fun HollowSendScreen(
     generatedInvite: AndroidRemoteInviteUi?,
     statusMessage: String?,
     onPickFiles: () -> Unit,
+    onRemoveStagedFile: (Uri) -> Unit,
     onAddManualPeer: (String) -> Unit,
     onRemovePeer: (String) -> Unit,
     onSendToPeer: (AndroidPeerUi) -> Unit,
@@ -240,22 +253,6 @@ fun HollowSendScreen(
                     }
                 }
 
-                if (sharedUris.isNotEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "${sharedUris.size} file(s) staged — tap Send on any device",
-                                modifier = Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                }
-
                 item {
                     Card(
                         shape = RoundedCornerShape(24.dp),
@@ -404,6 +401,24 @@ fun HollowSendScreen(
                     }
                 }
 
+                if (stagedFiles.isNotEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                                stagedFiles.forEach { file ->
+                                    StagedFileRow(
+                                        file = file,
+                                        onRemove = { onRemoveStagedFile(file.uri) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (trustedPeers.isNotEmpty()) {
                     item {
                         Card(
@@ -520,6 +535,68 @@ fun HollowSendScreen(
             }
         }
     }
+}
+
+@Composable
+private fun StagedFileRow(
+    file: AndroidStagedFileUi,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = file.kind.icon(),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = file.name,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = file.sizeBytes?.let(::formatBytes) ?: "File",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Remove ${file.name}"
+            )
+        }
+    }
+}
+
+private fun AndroidFileKind.icon(): ImageVector = when (this) {
+    AndroidFileKind.Archive -> Icons.Rounded.FolderZip
+    AndroidFileKind.Document -> Icons.Rounded.Description
+    AndroidFileKind.Pdf -> Icons.Rounded.PictureAsPdf
+    AndroidFileKind.Spreadsheet -> Icons.Rounded.TableChart
+    AndroidFileKind.Presentation -> Icons.Rounded.Slideshow
+    AndroidFileKind.Image -> Icons.Rounded.Image
+    AndroidFileKind.Video -> Icons.Rounded.Movie
+    AndroidFileKind.Audio -> Icons.Rounded.MusicNote
+    AndroidFileKind.Apk -> Icons.Rounded.Android
+    AndroidFileKind.Code -> Icons.Rounded.Code
+    AndroidFileKind.Other -> Icons.AutoMirrored.Rounded.InsertDriveFile
 }
 
 @Composable

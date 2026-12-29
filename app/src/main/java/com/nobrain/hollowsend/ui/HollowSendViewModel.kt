@@ -69,10 +69,32 @@ data class AndroidTransferProgressUi(
     val state: String
 )
 
+enum class AndroidFileKind {
+    Archive,
+    Document,
+    Pdf,
+    Spreadsheet,
+    Presentation,
+    Image,
+    Video,
+    Audio,
+    Apk,
+    Code,
+    Other
+}
+
+data class AndroidStagedFileUi(
+    val uri: Uri,
+    val name: String,
+    val sizeBytes: Long?,
+    val kind: AndroidFileKind
+)
+
 class HollowSendViewModel : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pollJob: Job? = null
     private var pendingAutoConnectTarget: String? = null
+    private var stagingRequestId = 0
 
     var isCoreRunning by mutableStateOf(false)
         private set
@@ -90,7 +112,7 @@ class HollowSendViewModel : ViewModel() {
     val peers = mutableStateListOf<AndroidPeerUi>()
     val trustedPeers = mutableStateListOf<AndroidTrustedPeerUi>()
     val transfers = mutableStateListOf<AndroidTransferProgressUi>()
-    val stagedUris = mutableStateListOf<Uri>()
+    val stagedFiles = mutableStateListOf<AndroidStagedFileUi>()
 
     fun startCoreIfAvailable(downloadDir: File) {
         if (isCoreRunning || !HollowSendBridge.isNativeLoaded) return
@@ -118,10 +140,82 @@ class HollowSendViewModel : ViewModel() {
         }
     }
 
-    fun stageIncomingUris(uris: List<Uri>) {
+    fun stageIncomingUris(uris: List<Uri>, contentResolver: ContentResolver) {
         if (uris.isEmpty()) return
-        stagedUris.clear()
-        stagedUris.addAll(uris)
+        val requestId = ++stagingRequestId
+        val snapshot = uris.toList()
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                snapshot.mapIndexed { index, uri ->
+                    val metadata = SafStaging.readMetadata(contentResolver, uri, index)
+                    AndroidStagedFileUi(
+                        uri = uri,
+                        name = metadata.displayName,
+                        sizeBytes = metadata.sizeBytes,
+                        kind = classifyFileKind(
+                            metadata.displayName,
+                            runCatching { contentResolver.getType(uri) }.getOrNull()
+                        )
+                    )
+                }
+            }
+            if (requestId != stagingRequestId) return@launch
+            stagedFiles.clear()
+            stagedFiles.addAll(items)
+        }
+    }
+
+    fun removeStagedFile(uri: Uri) {
+        stagedFiles.removeAll { it.uri == uri }
+    }
+
+    private fun classifyFileKind(name: String, mimeType: String?): AndroidFileKind {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = mimeType.orEmpty().lowercase()
+        return when {
+            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "svg", "tif", "tiff") ->
+                AndroidFileKind.Image
+            mime.startsWith("video/") || ext in setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "ts") ->
+                AndroidFileKind.Video
+            mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "ogg", "m4a", "aac", "opus", "amr") ->
+                AndroidFileKind.Audio
+            mime == "application/pdf" || ext == "pdf" -> AndroidFileKind.Pdf
+            mime in setOf(
+                "application/zip", "application/x-zip-compressed", "application/x-rar-compressed",
+                "application/vnd.rar", "application/x-7z-compressed", "application/x-tar",
+                "application/gzip", "application/x-gzip", "application/x-bzip2",
+                "application/x-xz", "application/zstd", "application/x-zstd"
+            ) || ext in setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "iso") ->
+                AndroidFileKind.Archive
+            mime in setOf(
+                "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.oasis.opendocument.text",
+                "application/rtf", "text/plain", "text/markdown"
+            ) || ext in setOf("doc", "docx", "odt", "rtf", "txt", "md", "pages") ->
+                AndroidFileKind.Document
+            mime in setOf(
+                "application/vnd.ms-excel",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "text/csv"
+            ) || ext in setOf("xls", "xlsx", "ods", "csv", "numbers") ->
+                AndroidFileKind.Spreadsheet
+            mime in setOf(
+                "application/vnd.ms-powerpoint",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.presentation"
+            ) || ext in setOf("ppt", "pptx", "odp", "key") ->
+                AndroidFileKind.Presentation
+            mime == "application/vnd.android.package-archive" || ext == "apk" ->
+                AndroidFileKind.Apk
+            mime.startsWith("text/") || ext in setOf(
+                "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "rs", "c", "h", "cpp",
+                "hpp", "cs", "go", "rb", "php", "html", "css", "scss", "json", "xml", "yaml",
+                "yml", "toml", "sh", "bash", "sql", "gradle"
+            ) -> AndroidFileKind.Code
+            else -> AndroidFileKind.Other
+        }
     }
 
     fun clearStatusMessage() {
@@ -279,11 +373,11 @@ class HollowSendViewModel : ViewModel() {
             statusMessage = "Native core library (libhollowsend_ffi.so) is not bundled"
             return
         }
-        if (stagedUris.isEmpty()) {
+        if (stagedFiles.isEmpty()) {
             statusMessage = "Select files first before sending"
             return
         }
-        val urisToSend = stagedUris.toList()
+        val urisToSend = stagedFiles.map { it.uri }
         scope.launch {
             val resultId = try {
                 withContext(Dispatchers.IO) {
@@ -317,7 +411,7 @@ class HollowSendViewModel : ViewModel() {
             if (resultId == null) {
                 statusMessage = "Transfer to ${peer.name} failed or was declined"
             } else {
-                stagedUris.clear()
+                stagedFiles.clear()
             }
         }
     }

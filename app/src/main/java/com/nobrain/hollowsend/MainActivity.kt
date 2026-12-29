@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        viewModel.stageIncomingUris(uris)
+        viewModel.stageIncomingUris(uris, contentResolver)
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
                 HollowSendScreen(
                     isNativeLoaded = HollowSendBridge.isNativeLoaded,
                     listenPort = viewModel.listenPort,
-                    sharedUris = viewModel.stagedUris,
+                    stagedFiles = viewModel.stagedFiles,
                     peers = viewModel.peers,
                     trustedPeers = viewModel.trustedPeers,
                     transfers = viewModel.transfers,
@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                     generatedInvite = viewModel.generatedInvite,
                     statusMessage = viewModel.statusMessage,
                     onPickFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
+                    onRemoveStagedFile = { uri -> viewModel.removeStagedFile(uri) },
                     onAddManualPeer = { viewModel.addManualPeer(it) },
                     onRemovePeer = { id -> viewModel.removePeer(id) },
                     onSendToPeer = { peer ->
@@ -158,7 +159,7 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
                 if (uri != null) {
-                    viewModel.stageIncomingUris(listOf(uri))
+                    viewModel.stageIncomingUris(listOf(uri), contentResolver)
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -169,7 +170,7 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
                 if (!uris.isNullOrEmpty()) {
-                    viewModel.stageIncomingUris(uris)
+                    viewModel.stageIncomingUris(uris, contentResolver)
                 }
             }
         }
