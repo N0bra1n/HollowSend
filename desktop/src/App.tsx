@@ -206,8 +206,8 @@ export default function App() {
 
   async function handleSendFiles(peer: DiscoveredPeer) {
     setErrorMsg(null);
-    const addr = peer.addresses[0];
-    if (!addr) {
+    const addrs = peer.addresses.filter((addr) => addr.length > 0);
+    if (addrs.length === 0) {
       setErrorMsg("Peer has no reachable address.");
       return;
     }
@@ -219,7 +219,7 @@ export default function App() {
     }
     try {
       await invoke("send_files", {
-        peerAddr: addr,
+        peerAddrs: addrs,
         peerName: peer.device.name,
         filePaths,
       });

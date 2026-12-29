@@ -66,8 +66,7 @@ async fn add_manual_peer(
         RemoteTarget::DirectCandidates(addrs) => addrs,
         RemoteTarget::InviteCode(_) => {
             return Err(
-                "Enter a valid IP or IP:port (e.g. 192.168.31.10 or 192.168.31.10:48722)"
-                    .to_string(),
+                "Enter a valid IP or IP:port (e.g. 192.168.1.10 or 192.168.1.10:48722)".to_string(),
             );
         }
     };
@@ -107,13 +106,20 @@ fn respond_to_pair(
 async fn send_files(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    peer_addr: String,
+    peer_addrs: Vec<String>,
     peer_name: String,
     file_paths: Vec<String>,
 ) -> Result<String, String> {
-    let addr: SocketAddr = peer_addr
-        .parse()
-        .map_err(|e| format!("Invalid peer address: {e}"))?;
+    let addrs: Vec<SocketAddr> = peer_addrs
+        .iter()
+        .map(|raw| {
+            raw.parse::<SocketAddr>()
+                .map_err(|e| format!("Invalid peer address '{raw}': {e}"))
+        })
+        .collect::<Result<_, _>>()?;
+    if addrs.is_empty() {
+        return Err("Peer has no reachable address".to_string());
+    }
     if file_paths.is_empty() {
         return Err("No files selected".to_string());
     }
@@ -134,7 +140,9 @@ async fn send_files(
     }
 
     let node = Arc::clone(&state.node);
-    let result = node.send_files(addr, &peer_name, &outgoing, cancel).await;
+    let result = node
+        .send_files_candidates(&addrs, &peer_name, &outgoing, cancel)
+        .await;
 
     if let Ok(mut map) = state.active_cancellations.lock() {
         map.remove(&op_id);

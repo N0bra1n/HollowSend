@@ -16,24 +16,31 @@
 
 HollowSend is under active development. The repository currently includes an Android app, a Tauri 2 desktop app, shared Rust networking/transfer crates, and an optional self-hosted signaling server.
 
-QR/link invitations now include all available local IPv4 addresses, and clients try them in sequence, which helps when a device has multiple network interfaces. Connections are still direct: the signaling server relay is not integrated, so restrictive NATs are unsupported. Android short-code resolution is not implemented yet, and Windows builds have not been verified in this project.
+QR/link invitations include all available local IPv4 addresses, and pairing and file transfers try those candidates in sequence with per-address timeouts. This helps when a device has multiple network interfaces or one advertised address is unreachable. On Android 17+, the app requests the `ACCESS_LOCAL_NETWORK` runtime permission at startup because the OS blocks LAN sockets without it. Connections are still direct: the signaling server relay is not integrated, so restrictive NATs are unsupported. Android short-code resolution is not implemented yet, and Windows builds have not been verified in this project.
+
+## Releases
+
+Prebuilt artifacts are published on the [GitHub Releases](https://github.com/N0bra1n/HollowSend/releases) page:
+
+- **Linux:** AppImage bundle with desktop launcher icon, tray icon, and bundled runtime libraries.
+- **Android:** APK for testing. Published APKs are currently signed with the Android debug key; build and sign with your own release key before production distribution.
 
 ## Features
 
 - **Peer discovery:** LAN discovery using mDNS/DNS-SD and UDP multicast/broadcast, with manual address entry.
-- **Authenticated pairing:** TLS sessions with channel-bound Ed25519 device authentication and explicit pairing approval.
-- **LAN invitations:** QR codes and links include multiple local address candidates for sequential connection attempts.
+- **Authenticated pairing:** TLS sessions with channel-bound Ed25519 device authentication, explicit pairing approval, and a 120-second pairing response timeout.
+- **LAN invitations:** QR codes and links include multiple local address candidates; pairing and transfers try them sequentially.
 - **Streaming transfers:** Bounded chunks, progress events, cancellation, resume offsets, and BLAKE3 integrity verification.
-- **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, and JNI bindings to the Rust core.
-- **Desktop app:** Tauri 2 backend with a React/TypeScript UI, native file dialogs, tray integration, and notifications.
+- **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, Android 17+ local-network permission handling, and JNI bindings to the Rust core.
+- **Desktop app:** Tauri 2 backend with a React/TypeScript UI, native file dialogs, tray integration, notifications, Linux AppImage packaging, and application/tray icons.
 - **Optional signaling:** A self-hostable TCP service for expiring, single-use invitation codes. Its raw TCP relay endpoint is not yet integrated into the clients.
 
 ## Requirements
 
 - Rust toolchain for the edition 2024 workspace (developed with Rust 1.101.0).
 - Node.js and pnpm for the Desktop frontend.
-- Android SDK platform/build tools for API 37; the app targets API 37 and supports API 27+. Gradle resolves its configured Java 25 daemon through the Foojay toolchain resolver.
-- Linux Tauri builds need WebKitGTK 4.1 development libraries and the other Tauri prerequisites for your distribution.
+- Android SDK platform/build tools for API 37; the app targets API 37 and supports API 27+. Gradle resolves its configured Java 25 daemon through the Foojay toolchain resolver. On Android 17+, allow the local-network permission prompt to enable LAN discovery and connections.
+- Linux Tauri builds need WebKitGTK 4.1 development libraries and the other Tauri prerequisites for your distribution. Building the AppImage also downloads Tauri's Linux bundle tools on first use.
 
 The repository includes Android native libraries for `arm64-v8a` and `x86_64`. Rebuilding them requires Android NDK and `cargo-ndk`.
 
@@ -53,7 +60,7 @@ Install the Desktop frontend dependencies, then run the Linux-oriented project c
 ./scripts/check-all.sh
 ```
 
-The script runs Rust formatting, workspace tests and Clippy, the Desktop frontend build, and Android debug assembly/unit tests. For component-specific commands and platform prerequisites, see [Building HollowSend](docs/en/BUILDING.md).
+The script runs Rust formatting, workspace tests and Clippy, the Desktop frontend build, and Android debug assembly/unit tests. To build distributable packages, use `(cd desktop && pnpm tauri build --bundles appimage)` for Linux and `./gradlew :app:assembleRelease` for an unsigned Android release APK. For component-specific commands and platform prerequisites, see [Building HollowSend](docs/en/BUILDING.md).
 
 ## Documentation
 

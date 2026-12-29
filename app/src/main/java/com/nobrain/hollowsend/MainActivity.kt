@@ -34,23 +34,27 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Notification permission is optional; foreground service still runs */ }
 
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startCoreAndService()
+        } else {
+            viewModel.reportStatus(
+                "Local network access is required to find and connect to devices on your Wi-Fi. " +
+                    "Allow Nearby devices for HollowSend in system settings."
+            )
+        }
+    }
+
+    private var coreStartRequested = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleShareIntent(intent)
         requestNotificationPermissionIfNeeded()
-
-        if (HollowSendBridge.isNativeLoaded) {
-            val downloadDir = File(
-                getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
-                "HollowSend"
-            )
-            viewModel.startCoreIfAvailable(downloadDir)
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, HollowSendTransferService::class.java)
-            )
-        }
+        ensureLocalNetworkAccessAndStart()
 
         setContent {
             HollowSendTheme {
@@ -81,9 +85,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Start once local network access is available, including after granting it in Settings.
+        if (hasLocalNetworkPermission()) {
+            startCoreAndService()
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShareIntent(intent)
+    }
+
+    private fun hasLocalNetworkPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 37) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_LOCAL_NETWORK
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureLocalNetworkAccessAndStart() {
+        if (!HollowSendBridge.isNativeLoaded) return
+        if (hasLocalNetworkPermission()) {
+            startCoreAndService()
+        } else if (Build.VERSION.SDK_INT >= 37) {
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        }
+    }
+
+    private fun startCoreAndService() {
+        if (!HollowSendBridge.isNativeLoaded || coreStartRequested) return
+        coreStartRequested = true
+        val downloadDir = File(
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
+            "HollowSend"
+        )
+        viewModel.startCoreIfAvailable(downloadDir)
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, HollowSendTransferService::class.java)
+        )
     }
 
     private fun requestNotificationPermissionIfNeeded() {

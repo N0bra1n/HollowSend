@@ -15,6 +15,8 @@
 - On Linux with `firewalld`, Desktop may request administrator approval once to add permanent TCP `48722` and LAN discovery rules. These firewall rules remain after the app exits so later launches do not require another password; remove them from `firewalld` if you no longer want HollowSend's ports allowed.
 - Signaling requests use plain TCP, not TLS. The signaling service can see invitation codes, device metadata, and reachable addresses. Do not send sensitive signaling traffic over an untrusted network without adding a protected transport.
 - The server's relay endpoint forwards raw TCP bytes and does not enforce that they are encrypted. The current desktop invitation flow does not use this relay endpoint. If relay support is integrated, clients must establish and authenticate the encrypted peer session through it.
+- Transfer chunk framing, bounded buffers, cancellation, resume offsets, and BLAKE3 integrity verification are implemented in the shared Rust core. Android 17+ requires the `ACCESS_LOCAL_NETWORK` runtime permission for LAN sockets; HollowSend requests it before starting its core service and stays off the network if the user denies it.
+- The repository contains no release signing keys or personal credentials. Published Android test APKs are signed with the Android debug key and are not suitable for production distribution.
 - The invitation resolver currently returns an address for direct connection. There is no ICE/STUN/TURN traversal, and remote connections may fail behind restrictive NATs or firewalls.
 
 ## Network visibility

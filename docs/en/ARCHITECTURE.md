@@ -14,9 +14,11 @@ The Rust workspace owns protocol, identity/authentication, discovery, transport,
 
 ## Platform clients and services
 
-- **Android (`app/`)**: Kotlin and Jetpack Compose UI, Storage Access Framework integration, foreground service, and JNI calls into the Rust core. Prebuilt native libraries are checked in for `arm64-v8a` and `x86_64`.
-- **Desktop (`desktop/`)**: Tauri 2 Rust backend and React/TypeScript UI. The backend exposes pairing, transfer, trust-management, and invitation commands.
+- **Android (`app/`)**: Kotlin and Jetpack Compose UI, Storage Access Framework integration, foreground service, Android 17+ `ACCESS_LOCAL_NETWORK` runtime-permission gate, and JNI calls into the Rust core. Prebuilt native libraries are checked in for `arm64-v8a` and `x86_64`.
+- **Desktop (`desktop/`)**: Tauri 2 Rust backend and React/TypeScript UI. The backend exposes pairing, transfer, trust-management, and invitation commands. Linux bundles include AppImage packaging and application/tray icon assets.
 - **Signaling server (`server/signaling/`)**: Optional self-hosted TCP service for short-lived invitation registration/resolution. It also has a raw TCP relay endpoint; the current desktop invitation flow does not use that endpoint as a fallback.
+
+Both clients retry pairing and file transfers across every advertised candidate address in sequence, with a connect/authentication timeout per address.
 
 ## Current limitations
 

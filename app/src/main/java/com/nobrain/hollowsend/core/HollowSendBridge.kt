@@ -17,6 +17,11 @@ object HollowSendBridge {
     external fun nativePollEventsJson(): String
     external fun nativeRespondToTransfer(transferId: String, accept: Boolean): Boolean
     external fun nativeSendFilesJson(peerAddr: String, peerName: String, filesJson: String): String?
+    external fun nativeSendFilesCandidatesJson(
+        peerAddrsJson: String,
+        peerName: String,
+        filesJson: String
+    ): String?
     external fun nativeStopNode()
     external fun nativeGenerateRemoteInviteJson(): String
     external fun nativeListTrustedPeersJson(): String

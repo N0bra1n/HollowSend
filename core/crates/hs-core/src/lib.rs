@@ -366,20 +366,24 @@ impl HollowSendNode {
                 .map(|g| *g)
                 .unwrap_or(self.config.listen_port);
 
-            write_control_frame(
-                &mut session.stream,
-                &ControlMessage::PairRequest {
-                    device: self.local_device_info(),
-                    listen_port: my_port,
-                },
-            )
-            .await?;
+            let pair_response = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+                write_control_frame(
+                    &mut session.stream,
+                    &ControlMessage::PairRequest {
+                        device: self.local_device_info(),
+                        listen_port: my_port,
+                    },
+                )
+                .await?;
+                read_control_frame(&mut session.stream).await
+            })
+            .await;
 
-            return match read_control_frame(&mut session.stream).await? {
-                ControlMessage::PairAccept {
+            return match pair_response {
+                Ok(Ok(ControlMessage::PairAccept {
                     device,
                     listen_port,
-                } => {
+                })) => {
                     self.trust_peer(&device);
                     let resolved_addr = SocketAddr::new(peer_addr.ip(), listen_port);
                     let peer = DiscoveredPeer {
@@ -392,8 +396,13 @@ impl HollowSendNode {
                     let _ = self.events.send(CoreEvent::PeerDiscovered(peer.clone()));
                     Ok(peer)
                 }
-                ControlMessage::PairDecline { .. } => Err(CoreError::PairDeclined),
-                _ => Err(CoreError::Transfer(TransferError::UnexpectedMessage)),
+                Ok(Ok(ControlMessage::PairDecline { .. })) => Err(CoreError::PairDeclined),
+                Ok(Ok(_)) => Err(CoreError::Transfer(TransferError::UnexpectedMessage)),
+                Ok(Err(error)) => Err(error.into()),
+                Err(_) => Err(CoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Timed out waiting for the other device to accept the connection request",
+                ))),
             };
         }
 
@@ -602,35 +611,79 @@ impl HollowSendNode {
         files: &[OutgoingFile],
         cancel: CancellationToken,
     ) -> Result<Uuid, CoreError> {
-        let mut session =
-            connect_tls_and_authenticate(peer_addr, &self.local_device_info(), &self.identity)
-                .await?;
+        self.send_files_candidates(&[peer_addr], peer_name, files, cancel)
+            .await
+    }
 
-        if session.peer_device.device_id == self.identity.device_id
-            || session.peer_device.fingerprint == self.identity.fingerprint()
-        {
-            return Err(CoreError::CannotConnectToSelf);
+    /// Tries advertised addresses in order, then streams `files` over the first reachable one.
+    pub async fn send_files_candidates(
+        &self,
+        peer_addrs: &[SocketAddr],
+        peer_name: &str,
+        files: &[OutgoingFile],
+        cancel: CancellationToken,
+    ) -> Result<Uuid, CoreError> {
+        if peer_addrs.is_empty() {
+            return Err(CoreError::InvalidRemoteTarget(
+                "peer has no usable addresses".to_string(),
+            ));
         }
 
-        let (prog_tx, mut prog_rx) = mpsc::channel(32);
-        let events_tx = self.events.clone();
-        tokio::spawn(async move {
-            while let Some(p) = prog_rx.recv().await {
-                let _ = events_tx.send(CoreEvent::TransferProgress(p));
+        let mut failures = Vec::with_capacity(peer_addrs.len());
+        for peer_addr in peer_addrs {
+            let timeout_secs = if peer_addrs.len() == 1 { 10 } else { 4 };
+            let session = match tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                connect_tls_and_authenticate(*peer_addr, &self.local_device_info(), &self.identity),
+            )
+            .await
+            {
+                Ok(Ok(session)) => session,
+                Ok(Err(error)) => {
+                    failures.push(format!("{peer_addr}: {error}"));
+                    continue;
+                }
+                Err(_) => {
+                    failures.push(format!("{peer_addr}: connection timed out"));
+                    continue;
+                }
+            };
+
+            if session.peer_device.device_id == self.identity.device_id
+                || session.peer_device.fingerprint == self.identity.fingerprint()
+            {
+                return Err(CoreError::CannotConnectToSelf);
             }
-        });
 
-        let tid = send_transfer(
-            &mut session.stream,
-            peer_name,
-            files,
-            self.config.chunk,
-            Some(&prog_tx),
-            &cancel,
-        )
-        .await?;
+            let mut stream = session.stream;
+            let (prog_tx, mut prog_rx) = mpsc::channel(32);
+            let events_tx = self.events.clone();
+            tokio::spawn(async move {
+                while let Some(p) = prog_rx.recv().await {
+                    let _ = events_tx.send(CoreEvent::TransferProgress(p));
+                }
+            });
 
-        Ok(tid)
+            let tid = send_transfer(
+                &mut stream,
+                peer_name,
+                files,
+                self.config.chunk,
+                Some(&prog_tx),
+                &cancel,
+            )
+            .await?;
+
+            return Ok(tid);
+        }
+
+        Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            format!(
+                "Could not reach the other device directly ({}). HollowSend currently requires both devices to be reachable on the same local network.",
+                failures.join("; ")
+            ),
+        )))
     }
 }
 
@@ -755,8 +808,8 @@ mod tests {
             .await
             .unwrap();
         let tid = sender
-            .send_files(
-                paired.addresses[0],
+            .send_files_candidates(
+                &[unreachable_addr, paired.addresses[0]],
                 "Receiver",
                 &[OutgoingFile {
                     relative_path: "hello.txt".to_string(),

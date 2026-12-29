@@ -27,9 +27,11 @@ data class AndroidPeerUi(
     val deviceId: String,
     val name: String,
     val platform: String,
-    val address: String,
+    val addresses: List<String>,
     val source: String
-)
+) {
+    val address: String get() = addresses.firstOrNull().orEmpty()
+}
 
 data class AndroidTrustedPeerUi(
     val deviceId: String,
@@ -126,6 +128,10 @@ class HollowSendViewModel : ViewModel() {
         statusMessage = null
     }
 
+    fun reportStatus(message: String) {
+        statusMessage = message
+    }
+
     fun addManualPeer(address: String) {
         val trimmed = address.trim()
         if (trimmed.isEmpty()) return
@@ -160,7 +166,7 @@ class HollowSendViewModel : ViewModel() {
                 deviceId = "manual-$trimmed",
                 name = "Manual ($trimmed)",
                 platform = "unknown",
-                address = trimmed,
+                addresses = listOf(trimmed),
                 source = "manual"
             )
         )
@@ -279,26 +285,34 @@ class HollowSendViewModel : ViewModel() {
         }
         val urisToSend = stagedUris.toList()
         scope.launch {
-            val resultId = withContext(Dispatchers.IO) {
-                val staged = SafStaging.stageUris(contentResolver, cacheDir, urisToSend)
-                try {
-                    val jsonArr = JSONArray()
-                    for (item in staged) {
-                        jsonArr.put(
-                            JSONObject().apply {
-                                put("relative_path", item.relativePath)
-                                put("source_path", item.stagedFile.absolutePath)
-                            }
+            val resultId = try {
+                withContext(Dispatchers.IO) {
+                    val staged = SafStaging.stageUris(contentResolver, cacheDir, urisToSend)
+                    try {
+                        val jsonArr = JSONArray()
+                        for (item in staged) {
+                            jsonArr.put(
+                                JSONObject().apply {
+                                    put("relative_path", item.relativePath)
+                                    put("source_path", item.stagedFile.absolutePath)
+                                }
+                            )
+                        }
+                        val addressesJson = JSONArray().apply {
+                            peer.addresses.forEach { put(it) }
+                        }
+                        HollowSendBridge.nativeSendFilesCandidatesJson(
+                            peerAddrsJson = addressesJson.toString(),
+                            peerName = peer.name,
+                            filesJson = jsonArr.toString()
                         )
+                    } finally {
+                        staged.forEach { it.stagedFile.delete() }
                     }
-                    HollowSendBridge.nativeSendFilesJson(
-                        peerAddr = peer.address,
-                        peerName = peer.name,
-                        filesJson = jsonArr.toString()
-                    )
-                } finally {
-                    staged.forEach { it.stagedFile.delete() }
                 }
+            } catch (e: Exception) {
+                statusMessage = "Could not read selected file: ${e.message ?: "unknown error"}"
+                return@launch
             }
             if (resultId == null) {
                 statusMessage = "Transfer to ${peer.name} failed or was declined"
@@ -352,12 +366,16 @@ class HollowSendViewModel : ViewModel() {
                 "peer_discovered" -> {
                     val dev = obj.getJSONObject("device")
                     val addrs = obj.getJSONArray("addresses")
-                    val addr = if (addrs.length() > 0) addrs.getString(0) else ""
+                    val addresses = linkedSetOf<String>()
+                    for (a in 0 until addrs.length()) {
+                        val addr = addrs.optString(a)
+                        if (addr.isNotBlank()) addresses.add(addr)
+                    }
                     val item = AndroidPeerUi(
                         deviceId = dev.getString("device_id"),
                         name = dev.getString("name"),
                         platform = dev.optString("platform", "unknown"),
-                        address = addr,
+                        addresses = addresses.toList(),
                         source = obj.optString("source", "lan")
                     )
                     val idx = peers.indexOfFirst { it.deviceId == item.deviceId }

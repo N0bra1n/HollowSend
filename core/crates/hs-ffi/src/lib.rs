@@ -222,6 +222,19 @@ struct FfiOutgoingFile {
     source_path: String,
 }
 
+fn parse_outgoing_files(files_json: &str) -> Option<Vec<OutgoingFile>> {
+    let parsed = serde_json::from_str::<Vec<FfiOutgoingFile>>(files_json).ok()?;
+    Some(
+        parsed
+            .into_iter()
+            .map(|f| OutgoingFile {
+                relative_path: f.relative_path,
+                source_path: PathBuf::from(f.source_path),
+            })
+            .collect(),
+    )
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeSendFilesJson(
     mut env: JNIEnv,
@@ -252,17 +265,9 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeS
     let Ok(addr) = addr_str.parse::<SocketAddr>() else {
         return std::ptr::null_mut();
     };
-    let Ok(parsed_files) = serde_json::from_str::<Vec<FfiOutgoingFile>>(&files_str) else {
+    let Some(outgoing) = parse_outgoing_files(&files_str) else {
         return std::ptr::null_mut();
     };
-
-    let outgoing: Vec<OutgoingFile> = parsed_files
-        .into_iter()
-        .map(|f| OutgoingFile {
-            relative_path: f.relative_path,
-            source_path: PathBuf::from(f.source_path),
-        })
-        .collect();
 
     let handle = state_lock().lock().ok().and_then(|guard| {
         guard.as_ref().map(|st| {
@@ -276,6 +281,63 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeS
 
     let result = handle.map(|(runtime, node, cancel)| {
         runtime.block_on(node.send_files(addr, &name_str, &outgoing, cancel))
+    });
+
+    match result {
+        Some(Ok(tid)) => env
+            .new_string(tid.to_string())
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeSendFilesCandidatesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_addrs_json: JString,
+    peer_name: JString,
+    files_json: JString,
+) -> jstring {
+    let Ok(addrs_raw) = env
+        .get_string(&peer_addrs_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let Ok(name_str) = env
+        .get_string(&peer_name)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let Ok(files_str) = env
+        .get_string(&files_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+
+    let Ok(addrs) = serde_json::from_str::<Vec<SocketAddr>>(&addrs_raw) else {
+        return std::ptr::null_mut();
+    };
+    let Some(outgoing) = parse_outgoing_files(&files_str) else {
+        return std::ptr::null_mut();
+    };
+
+    let handle = state_lock().lock().ok().and_then(|guard| {
+        guard.as_ref().map(|st| {
+            (
+                Arc::clone(&st.runtime),
+                Arc::clone(&st.node),
+                st.cancel.child_token(),
+            )
+        })
+    });
+
+    let result = handle.map(|(runtime, node, cancel)| {
+        runtime.block_on(node.send_files_candidates(&addrs, &name_str, &outgoing, cancel))
     });
 
     match result {
