@@ -34,7 +34,7 @@ fn state_lock() -> &'static Mutex<Option<NativeRuntimeState>> {
 /// Returns the static core version string (do not free).
 #[unsafe(no_mangle)]
 pub extern "C" fn hs_core_version() -> *const c_char {
-    c"0.1.0".as_ptr()
+    c"1.0.0".as_ptr()
 }
 
 /// Generates a fresh local DeviceInfo JSON string. Caller must free with `hs_string_free`.
@@ -68,7 +68,7 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeC
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    env.new_string("0.1.0")
+    env.new_string("1.0.0")
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
@@ -477,11 +477,265 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeP
             "addresses": addrs.iter().map(ToString::to_string).collect::<Vec<_>>()
         })
         .to_string(),
-        Ok(hs_core::RemoteTarget::InviteCode(code)) => {
-            serde_json::json!({ "type": "invite_code", "code": code }).to_string()
+        Ok(hs_core::RemoteTarget::DirectHost(host)) => {
+            serde_json::json!({ "type": "direct_host", "host": host }).to_string()
         }
+        Ok(hs_core::RemoteTarget::Invite {
+            code,
+            signaling_addr,
+            addresses,
+        }) => serde_json::json!({
+            "type": "invite",
+            "code": code,
+            "signaling_addr": signaling_addr,
+            "addresses": addrs_to_strings(&addresses),
+        })
+        .to_string(),
         Err(e) => serde_json::json!({ "type": "error", "message": e.to_string() }).to_string(),
     };
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn addrs_to_strings(addrs: &[SocketAddr]) -> Vec<String> {
+    addrs.iter().map(ToString::to_string).collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeGetLocalDeviceInfoJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = state_lock()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .and_then(|st| serde_json::to_string(&st.node.local_device_info()).ok())
+        })
+        .unwrap_or_default();
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeSetDeviceName(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_name: JString,
+) -> jboolean {
+    let Ok(name) = env
+        .get_string(&device_name)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return 0;
+    };
+    if name.trim().is_empty() {
+        return 0;
+    }
+    let ok = state_lock()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|st| {
+                st.node.set_device_name(&name);
+                true
+            })
+        })
+        .unwrap_or(false);
+    u8::from(ok)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeListRememberedRemotePeersJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = state_lock()
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .as_ref()
+                .and_then(|st| serde_json::to_string(&st.node.remembered_remote_peers()).ok())
+        })
+        .unwrap_or_else(|| "[]".to_string());
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeGenerateRemoteInviteWithSignalingJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    signaling_addr: JString,
+) -> jstring {
+    let sig_raw = env
+        .get_string(&signaling_addr)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let handle = state_lock().lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .map(|st| (Arc::clone(&st.runtime), Arc::clone(&st.node)))
+    });
+
+    let json = match handle {
+        Some((runtime, node)) => {
+            let reachable: Vec<SocketAddr> = hs_discovery::all_lan_ipv4s()
+                .into_iter()
+                .map(|ip| SocketAddr::new(std::net::IpAddr::V4(ip), node.actual_listen_port()))
+                .collect();
+            let sig_trimmed = sig_raw.trim();
+            if sig_trimmed.is_empty() {
+                let invite = node.generate_remote_invite(&reachable);
+                serde_json::json!({ "ok": true, "invite": invite }).to_string()
+            } else {
+                match runtime
+                    .block_on(node.generate_remote_invite_with_signaling(&reachable, sig_trimmed))
+                {
+                    Ok(invite) => serde_json::json!({ "ok": true, "invite": invite }).to_string(),
+                    Err(e) => {
+                        serde_json::json!({ "ok": false, "error": e.to_string() }).to_string()
+                    }
+                }
+            }
+        }
+        None => serde_json::json!({ "ok": false, "error": "Core is not started" }).to_string(),
+    };
+
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeConnectRemoteTargetJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    input: JString,
+    signaling_addr: JString,
+) -> jstring {
+    let Ok(raw_input) = env
+        .get_string(&input)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let sig_raw = env
+        .get_string(&signaling_addr)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let handle = state_lock().lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .map(|st| (Arc::clone(&st.runtime), Arc::clone(&st.node)))
+    });
+
+    let json = match handle {
+        Some((runtime, node)) => {
+            let sig_opt = (!sig_raw.trim().is_empty()).then_some(sig_raw.trim());
+            match runtime.block_on(node.connect_remote_target(&raw_input, sig_opt)) {
+                Ok(peer) => serde_json::json!({ "ok": true, "peer": peer }).to_string(),
+                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+            }
+        }
+        None => serde_json::json!({ "ok": false, "error": "Core is not started" }).to_string(),
+    };
+
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeSendFilesWithRouteJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_addrs_json: JString,
+    remote_route_json: JString,
+    peer_name: JString,
+    files_json: JString,
+) -> jstring {
+    let Ok(addrs_raw) = env
+        .get_string(&peer_addrs_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let route_raw = env
+        .get_string(&remote_route_json)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Ok(name_str) = env
+        .get_string(&peer_name)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let Ok(files_str) = env
+        .get_string(&files_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+
+    let Ok(addrs) = serde_json::from_str::<Vec<SocketAddr>>(&addrs_raw) else {
+        let err =
+            serde_json::json!({ "ok": false, "error": "Invalid peer address list" }).to_string();
+        return env
+            .new_string(err)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    };
+    let route: Option<hs_protocol::RemoteRoute> = {
+        let trimmed = route_raw.trim();
+        if trimmed.is_empty() || trimmed == "null" {
+            None
+        } else {
+            serde_json::from_str(trimmed).ok()
+        }
+    };
+    let Some(outgoing) = parse_outgoing_files(&files_str) else {
+        let err = serde_json::json!({ "ok": false, "error": "Invalid file list" }).to_string();
+        return env
+            .new_string(err)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    };
+
+    let handle = state_lock().lock().ok().and_then(|guard| {
+        guard.as_ref().map(|st| {
+            (
+                Arc::clone(&st.runtime),
+                Arc::clone(&st.node),
+                st.cancel.child_token(),
+            )
+        })
+    });
+
+    let json = match handle {
+        Some((runtime, node, cancel)) => match runtime.block_on(node.send_files_with_route(
+            &addrs,
+            route.as_ref(),
+            &name_str,
+            &outgoing,
+            cancel,
+        )) {
+            Ok(tid) => {
+                serde_json::json!({ "ok": true, "transfer_id": tid.to_string() }).to_string()
+            }
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+        },
+        None => serde_json::json!({ "ok": false, "error": "Core is not started" }).to_string(),
+    };
+
     env.new_string(json)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())

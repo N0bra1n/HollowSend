@@ -16,10 +16,10 @@ The Rust workspace owns protocol, identity/authentication, discovery, transport,
 
 - **Android (`app/`)**: Kotlin and Jetpack Compose UI, Storage Access Framework integration, foreground service, Android 17+ `ACCESS_LOCAL_NETWORK` runtime-permission gate, and JNI calls into the Rust core. Prebuilt native libraries are checked in for `arm64-v8a` and `x86_64`.
 - **Desktop (`desktop/`)**: Tauri 2 Rust backend and React/TypeScript UI. The backend exposes pairing, transfer, trust-management, and invitation commands. Linux bundles include AppImage packaging and application/tray icon assets.
-- **Signaling server (`server/signaling/`)**: Optional self-hosted TCP service for short-lived invitation registration/resolution. It also has a raw TCP relay endpoint; the current desktop invitation flow does not use that endpoint as a fallback.
+- **Signaling server (`server/signaling/`)**: Optional self-hosted TCP service for short-lived invitation registration/resolution and raw TCP relay bridging when direct peer connections are blocked.
 
-Both clients retry pairing and file transfers across every advertised candidate address in sequence, with a connect/authentication timeout per address.
+Both clients retry pairing and file transfers across every advertised candidate address in sequence, with a connect/authentication timeout per address, and fall back to an end-to-end TLS-authenticated relay route when direct attempts fail.
 
 ## Current limitations
 
-Direct LAN or reachable-address connections are implemented. The signaling invite flow returns a peer address and then attempts a direct connection; it does not provide ICE/STUN/TURN traversal, and relay integration into the clients remains unfinished. Linux is the primary desktop target in the current project; Windows has not been verified here.
+Direct LAN/reachable-address connections and optional signaling-server TCP relay connections are implemented. There is no STUN/ICE UDP hole-punching without a relay server. Linux is the primary desktop target in the current project; Windows has not been verified here.

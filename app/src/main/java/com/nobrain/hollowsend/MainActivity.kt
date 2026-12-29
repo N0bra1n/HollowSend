@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.attachPreferences(getSharedPreferences("hollowsend_prefs", MODE_PRIVATE))
         handleShareIntent(intent)
         requestNotificationPermissionIfNeeded()
         ensureLocalNetworkAccessAndStart()
@@ -61,6 +62,9 @@ class MainActivity : ComponentActivity() {
                 HollowSendScreen(
                     isNativeLoaded = HollowSendBridge.isNativeLoaded,
                     listenPort = viewModel.listenPort,
+                    deviceName = viewModel.deviceName,
+                    signalingAddr = viewModel.signalingAddr,
+                    localFingerprint = viewModel.localFingerprint,
                     stagedFiles = viewModel.stagedFiles,
                     peers = viewModel.peers,
                     trustedPeers = viewModel.trustedPeers,
@@ -69,9 +73,11 @@ class MainActivity : ComponentActivity() {
                     pendingOffer = viewModel.pendingOffer,
                     generatedInvite = viewModel.generatedInvite,
                     statusMessage = viewModel.statusMessage,
+                    noticeMessage = viewModel.noticeMessage,
                     onPickFiles = { pickFilesLauncher.launch(arrayOf("*/*")) },
                     onRemoveStagedFile = { uri -> viewModel.removeStagedFile(uri) },
                     onAddManualPeer = { viewModel.addManualPeer(it) },
+                    onConnectRemote = { viewModel.connectRemoteTarget(it) },
                     onRemovePeer = { id -> viewModel.removePeer(id) },
                     onSendToPeer = { peer ->
                         viewModel.sendStagedFilesToPeer(peer, contentResolver, cacheDir)
@@ -80,7 +86,12 @@ class MainActivity : ComponentActivity() {
                     onRespondOffer = { accept -> viewModel.respondToOffer(accept) },
                     onGenerateInvite = { viewModel.generateRemoteInvite() },
                     onDismissInvite = { viewModel.dismissRemoteInvite() },
-                    onRevokeTrustedPeer = { fp -> viewModel.revokeTrustedPeer(fp) }
+                    onRevokeTrustedPeer = { fp -> viewModel.revokeTrustedPeer(fp) },
+                    onSaveDeviceName = { name -> viewModel.updateDeviceName(name) },
+                    onSaveSignalingAddr = { addr -> viewModel.updateSignalingAddr(addr) },
+                    onDismissStatus = { viewModel.clearStatusMessage() },
+                    onDismissNotice = { viewModel.clearNoticeMessage() },
+                    onReportError = { msg -> viewModel.reportStatus(msg) }
                 )
             }
         }

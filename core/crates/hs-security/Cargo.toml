@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+hs-protocol = { workspace = true }
 blake3 = { workspace = true }
 ed25519-dalek = { workspace = true }
 rustls = { workspace = true }

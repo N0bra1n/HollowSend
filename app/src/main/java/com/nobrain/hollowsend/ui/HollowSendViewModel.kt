@@ -1,12 +1,14 @@
 package com.nobrain.hollowsend.ui
 
 import android.content.ContentResolver
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import com.nobrain.hollowsend.core.HollowSendBridge
 import com.nobrain.hollowsend.core.SafStaging
@@ -28,9 +30,11 @@ data class AndroidPeerUi(
     val name: String,
     val platform: String,
     val addresses: List<String>,
-    val source: String
+    val source: String,
+    val remoteRouteJson: String? = null
 ) {
     val address: String get() = addresses.firstOrNull().orEmpty()
+    val hasReachableRoute: Boolean get() = addresses.isNotEmpty() || !remoteRouteJson.isNullOrBlank()
 }
 
 data class AndroidTrustedPeerUi(
@@ -42,6 +46,7 @@ data class AndroidTrustedPeerUi(
 data class AndroidRemoteInviteUi(
     val code: String,
     val link: String,
+    val signalingAddr: String? = null,
     val qrModules: List<List<Boolean>>
 )
 
@@ -95,12 +100,21 @@ class HollowSendViewModel : ViewModel() {
     private var pollJob: Job? = null
     private var pendingAutoConnectTarget: String? = null
     private var stagingRequestId = 0
+    private var prefs: SharedPreferences? = null
 
     var isCoreRunning by mutableStateOf(false)
         private set
     var listenPort by mutableStateOf<Int?>(null)
         private set
+    var deviceName by mutableStateOf(defaultDeviceName())
+        private set
+    var signalingAddr by mutableStateOf("")
+        private set
+    var localFingerprint by mutableStateOf<String?>(null)
+        private set
     var statusMessage by mutableStateOf<String?>(null)
+        private set
+    var noticeMessage by mutableStateOf<String?>(null)
         private set
     var pendingPair by mutableStateOf<AndroidIncomingPairUi?>(null)
         private set
@@ -114,13 +128,69 @@ class HollowSendViewModel : ViewModel() {
     val transfers = mutableStateListOf<AndroidTransferProgressUi>()
     val stagedFiles = mutableStateListOf<AndroidStagedFileUi>()
 
+    fun attachPreferences(sharedPreferences: SharedPreferences) {
+        prefs = sharedPreferences
+        val savedName = sharedPreferences.getString(KEY_DEVICE_NAME, null)?.trim()
+        if (!savedName.isNullOrEmpty()) {
+            deviceName = savedName
+        }
+        val savedSig = sharedPreferences.getString(KEY_SIGNALING_ADDR, null)?.trim()
+        if (!savedSig.isNullOrEmpty()) {
+            signalingAddr = savedSig
+        }
+    }
+
+    fun updateDeviceName(rawName: String) {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) {
+            statusMessage = "Device name cannot be empty"
+            return
+        }
+        deviceName = trimmed
+        prefs?.edit { putString(KEY_DEVICE_NAME, trimmed) }
+        statusMessage = null
+        if (isCoreRunning && HollowSendBridge.isNativeLoaded) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    HollowSendBridge.nativeSetDeviceName(trimmed)
+                }
+                if (ok) {
+                    noticeMessage = "Device name updated to \"$trimmed\""
+                } else {
+                    statusMessage = "Failed to update device name in core"
+                }
+            }
+        } else {
+            noticeMessage = "Device name saved as \"$trimmed\""
+        }
+    }
+
+    fun updateSignalingAddr(rawAddr: String) {
+        val trimmed = rawAddr.trim()
+        signalingAddr = trimmed
+        prefs?.edit {
+            if (trimmed.isEmpty()) remove(KEY_SIGNALING_ADDR) else putString(KEY_SIGNALING_ADDR, trimmed)
+        }
+        statusMessage = null
+        noticeMessage = if (trimmed.isEmpty()) {
+            "Signaling server cleared"
+        } else {
+            "Signaling server saved: $trimmed"
+        }
+    }
+
+    fun clearNoticeMessage() {
+        noticeMessage = null
+    }
+
     fun startCoreIfAvailable(downloadDir: File) {
         if (isCoreRunning || !HollowSendBridge.isNativeLoaded) return
+        val initialName = deviceName
         scope.launch {
             val port = withContext(Dispatchers.IO) {
                 downloadDir.mkdirs()
                 HollowSendBridge.nativeStartNode(
-                    deviceName = Build.MODEL ?: "Android Device",
+                    deviceName = initialName,
                     downloadDir = downloadDir.absolutePath,
                     listenPort = 48722
                 )
@@ -128,7 +198,9 @@ class HollowSendViewModel : ViewModel() {
             if (port > 0) {
                 listenPort = port
                 isCoreRunning = true
+                refreshLocalDeviceInfo()
                 refreshTrustedPeers()
+                refreshRememberedRemotePeers()
                 startEventPolling()
                 pendingAutoConnectTarget?.let { target ->
                     pendingAutoConnectTarget = null
@@ -136,6 +208,41 @@ class HollowSendViewModel : ViewModel() {
                 }
             } else {
                 statusMessage = "Failed to start HollowSend core listener"
+            }
+        }
+    }
+
+    private fun refreshLocalDeviceInfo() {
+        if (!HollowSendBridge.isNativeLoaded) return
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                HollowSendBridge.nativeGetLocalDeviceInfoJson()
+            }
+            if (raw.isNotBlank()) {
+                val obj = JSONObject(raw)
+                val fp = obj.optString("fingerprint")
+                if (fp.isNotBlank()) {
+                    localFingerprint = fp
+                }
+                val name = obj.optString("name")
+                if (name.isNotBlank()) {
+                    deviceName = name
+                }
+            }
+        }
+    }
+
+    private fun refreshRememberedRemotePeers() {
+        if (!HollowSendBridge.isNativeLoaded) return
+        scope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                HollowSendBridge.nativeListRememberedRemotePeersJson()
+            }
+            if (raw.isNotBlank() && raw != "[]") {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    upsertPeerFromJson(arr.getJSONObject(i))
+                }
             }
         }
     }
@@ -230,30 +337,13 @@ class HollowSendViewModel : ViewModel() {
         val trimmed = address.trim()
         if (trimmed.isEmpty()) return
         if (HollowSendBridge.isNativeLoaded) {
-            val parsed = HollowSendBridge.nativeParseRemoteTargetJson(trimmed)
-            if (parsed != null) {
-                val obj = JSONObject(parsed)
-                when (obj.optString("type")) {
-                    "direct" -> {
-                        connectToAddresses(listOf(obj.getString("address")), trimmed)
-                        return
-                    }
-                    "direct_candidates" -> {
-                        val addresses = obj.getJSONArray("addresses")
-                        val candidates = List(addresses.length()) { addresses.getString(it) }
-                        connectToAddresses(candidates, trimmed)
-                        return
-                    }
-                    "invite_code" -> {
-                        statusMessage = "Short code ${obj.getString("code")} needs a relay server. Scan the QR code or paste the hollowsend:// link instead."
-                        return
-                    }
-                    "error" -> {
-                        statusMessage = obj.optString("message", "Invalid target")
-                        return
-                    }
-                }
+            if (!isCoreRunning) {
+                pendingAutoConnectTarget = trimmed
+                statusMessage = "Starting HollowSend core before connecting..."
+                return
             }
+            connectRemoteTarget(trimmed)
+            return
         }
         peers.add(
             AndroidPeerUi(
@@ -266,34 +356,38 @@ class HollowSendViewModel : ViewModel() {
         )
     }
 
-    private fun connectToAddresses(addresses: List<String>, pendingTarget: String) {
-        if (addresses.isEmpty()) {
-            statusMessage = "The invitation does not contain a usable network address"
+    fun connectRemoteTarget(input: String) {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return
+        if (!HollowSendBridge.isNativeLoaded) {
+            addManualPeer(trimmed)
             return
         }
         if (!isCoreRunning) {
-            pendingAutoConnectTarget = pendingTarget
+            pendingAutoConnectTarget = trimmed
             statusMessage = "Starting HollowSend core before connecting..."
             return
         }
         scope.launch {
-            statusMessage = "Trying ${addresses.size} connection address(es)..."
-            val addressesJson = JSONArray().apply {
-                addresses.forEach { put(it) }
-            }
+            statusMessage = null
+            noticeMessage = "Connecting..."
+            val sig = signalingAddr.trim()
             val respRaw = withContext(Dispatchers.IO) {
-                HollowSendBridge.nativeRequestPairCandidatesJson(addressesJson.toString())
+                HollowSendBridge.nativeConnectRemoteTargetJson(trimmed, sig)
             }
-            if (respRaw != null) {
-                val resp = JSONObject(respRaw)
-                if (resp.optBoolean("ok")) {
-                    statusMessage = null
-                    refreshTrustedPeers()
+            val resp = JSONObject(respRaw)
+            if (resp.optBoolean("ok")) {
+                val peerObj = resp.optJSONObject("peer")
+                if (peerObj != null) {
+                    val peer = upsertPeerFromJson(peerObj)
+                    noticeMessage = "Connected to ${peer.name}"
                 } else {
-                    statusMessage = resp.optString("error", "Connection declined")
+                    noticeMessage = "Connected"
                 }
+                refreshTrustedPeers()
             } else {
-                statusMessage = "Failed to send connection request"
+                noticeMessage = null
+                statusMessage = resp.optString("error", "Connection failed")
             }
         }
     }
@@ -308,11 +402,18 @@ class HollowSendViewModel : ViewModel() {
             return
         }
         scope.launch {
+            statusMessage = null
+            val sig = signalingAddr.trim()
             val raw = withContext(Dispatchers.IO) {
-                HollowSendBridge.nativeGenerateRemoteInviteJson()
+                HollowSendBridge.nativeGenerateRemoteInviteWithSignalingJson(sig)
             }
             if (raw.isNotBlank()) {
-                val obj = JSONObject(raw)
+                val wrapper = JSONObject(raw)
+                if (!wrapper.optBoolean("ok")) {
+                    statusMessage = wrapper.optString("error", "Failed to generate invitation")
+                    return@launch
+                }
+                val obj = wrapper.getJSONObject("invite")
                 val qrJson = obj.optJSONArray("qr_modules")
                 val modules = mutableListOf<List<Boolean>>()
                 if (qrJson != null) {
@@ -325,6 +426,7 @@ class HollowSendViewModel : ViewModel() {
                 generatedInvite = AndroidRemoteInviteUi(
                     code = obj.optString("code"),
                     link = obj.optString("link"),
+                    signalingAddr = obj.optString("signaling_addr").takeIf { it.isNotBlank() },
                     qrModules = modules
                 )
             }
@@ -379,7 +481,8 @@ class HollowSendViewModel : ViewModel() {
         }
         val urisToSend = stagedFiles.map { it.uri }
         scope.launch {
-            val resultId = try {
+            statusMessage = null
+            val resultJson = try {
                 withContext(Dispatchers.IO) {
                     val staged = SafStaging.stageUris(contentResolver, cacheDir, urisToSend)
                     try {
@@ -395,8 +498,9 @@ class HollowSendViewModel : ViewModel() {
                         val addressesJson = JSONArray().apply {
                             peer.addresses.forEach { put(it) }
                         }
-                        HollowSendBridge.nativeSendFilesCandidatesJson(
+                        HollowSendBridge.nativeSendFilesWithRouteJson(
                             peerAddrsJson = addressesJson.toString(),
+                            remoteRouteJson = peer.remoteRouteJson ?: "",
                             peerName = peer.name,
                             filesJson = jsonArr.toString()
                         )
@@ -408,10 +512,11 @@ class HollowSendViewModel : ViewModel() {
                 statusMessage = "Could not read selected file: ${e.message ?: "unknown error"}"
                 return@launch
             }
-            if (resultId == null) {
-                statusMessage = "Transfer to ${peer.name} failed or was declined"
-            } else {
+            val resp = JSONObject(resultJson)
+            if (resp.optBoolean("ok")) {
                 stagedFiles.clear()
+            } else {
+                statusMessage = resp.optString("error", "Transfer to ${peer.name} failed or was declined")
             }
         }
     }
@@ -452,28 +557,43 @@ class HollowSendViewModel : ViewModel() {
         }
     }
 
+    private fun upsertPeerFromJson(obj: JSONObject): AndroidPeerUi {
+        val dev = obj.getJSONObject("device")
+        val addrs = obj.optJSONArray("addresses")
+        val addresses = linkedSetOf<String>()
+        if (addrs != null) {
+            for (a in 0 until addrs.length()) {
+                val addr = addrs.optString(a)
+                if (addr.isNotBlank()) addresses.add(addr)
+            }
+        }
+        val routeJson = obj.optJSONObject("remote_route")?.toString()
+        val item = AndroidPeerUi(
+            deviceId = dev.getString("device_id"),
+            name = dev.getString("name"),
+            platform = dev.optString("platform", "unknown"),
+            addresses = addresses.toList(),
+            source = obj.optString("source", "lan"),
+            remoteRouteJson = routeJson
+        )
+        val idx = peers.indexOfFirst { it.deviceId == item.deviceId }
+        if (idx >= 0) {
+            val mergedRoute = item.remoteRouteJson ?: peers[idx].remoteRouteJson
+            val mergedAddrs = (peers[idx].addresses + item.addresses).distinct()
+            peers[idx] = item.copy(addresses = mergedAddrs, remoteRouteJson = mergedRoute)
+        } else {
+            peers.add(item)
+        }
+        return item
+    }
+
     private fun processEventsJson(raw: String) {
         val arr = JSONArray(raw)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             when (obj.optString("type")) {
                 "peer_discovered" -> {
-                    val dev = obj.getJSONObject("device")
-                    val addrs = obj.getJSONArray("addresses")
-                    val addresses = linkedSetOf<String>()
-                    for (a in 0 until addrs.length()) {
-                        val addr = addrs.optString(a)
-                        if (addr.isNotBlank()) addresses.add(addr)
-                    }
-                    val item = AndroidPeerUi(
-                        deviceId = dev.getString("device_id"),
-                        name = dev.getString("name"),
-                        platform = dev.optString("platform", "unknown"),
-                        addresses = addresses.toList(),
-                        source = obj.optString("source", "lan")
-                    )
-                    val idx = peers.indexOfFirst { it.deviceId == item.deviceId }
-                    if (idx >= 0) peers[idx] = item else peers.add(item)
+                    upsertPeerFromJson(obj)
                 }
                 "peer_removed" -> {
                     val id = obj.getString("device_id")
@@ -517,6 +637,7 @@ class HollowSendViewModel : ViewModel() {
                     if (idx >= 0) transfers[idx] = item else transfers.add(item)
                 }
                 "transfer_failed" -> {
+                    noticeMessage = null
                     statusMessage = obj.optString("error", "Transfer failed")
                 }
             }
@@ -530,5 +651,14 @@ class HollowSendViewModel : ViewModel() {
         }
         scope.cancel()
         super.onCleared()
+    }
+
+    companion object {
+        private const val KEY_DEVICE_NAME = "device_name"
+        private const val KEY_SIGNALING_ADDR = "signaling_addr"
+
+        private fun defaultDeviceName(): String {
+            return Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Device"
+        }
     }
 }

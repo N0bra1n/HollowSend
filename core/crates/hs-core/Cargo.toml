@@ -9,8 +9,10 @@ hs-protocol = { workspace = true }
 hs-security = { workspace = true }
 hs-discovery = { workspace = true }
 hs-network = { workspace = true }
+hs-signaling = { path = "../../../server/signaling" }
 hs-transfer = { workspace = true }
 tokio = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio-util = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

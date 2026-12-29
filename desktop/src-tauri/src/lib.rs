@@ -7,11 +7,10 @@ use std::sync::{Arc, Mutex};
 
 use hs_core::{CoreEvent, HollowSendConfig, HollowSendNode, RemoteInvite, RemoteTarget};
 use hs_discovery::DiscoveredPeer;
-use hs_protocol::{DeviceInfo, DevicePlatform};
+use hs_protocol::{DeviceInfo, DevicePlatform, RemoteRoute, normalize_signaling_addr};
 use hs_security::TrustedPeer;
-use hs_signaling::{SignalRequest, SignalResponse, send_signal_request};
 use hs_transfer::OutgoingFile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{DragDropEvent, Emitter, Manager, State, WindowEvent};
@@ -20,11 +19,19 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DesktopSettings {
+    device_name: Option<String>,
+    signaling_addr: Option<String>,
+}
+
 struct AppState {
     node: Arc<HollowSendNode>,
     listen_port: Mutex<Option<u16>>,
     peers: Mutex<HashMap<Uuid, DiscoveredPeer>>,
     active_cancellations: Mutex<HashMap<Uuid, CancellationToken>>,
+    settings_path: Option<PathBuf>,
+    settings: Mutex<DesktopSettings>,
 }
 
 #[derive(Serialize)]
@@ -33,17 +40,95 @@ struct LocalStatus {
     listen_port: Option<u16>,
     lan_ip: Option<String>,
     download_dir: String,
+    signaling_addr: Option<String>,
 }
 
-#[tauri::command]
-fn get_local_status(state: State<'_, AppState>) -> LocalStatus {
+fn load_desktop_settings(path: Option<&Path>) -> DesktopSettings {
+    let Some(path) = path else {
+        return DesktopSettings::default();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DesktopSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn persist_desktop_settings(path: Option<&Path>, settings: &DesktopSettings) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn build_local_status(state: &AppState) -> LocalStatus {
     let listen_port = state.listen_port.lock().ok().and_then(|g| *g);
+    let signaling_addr = state
+        .settings
+        .lock()
+        .ok()
+        .and_then(|g| g.signaling_addr.clone());
     LocalStatus {
         device: state.node.local_device_info(),
         listen_port,
         lan_ip: hs_discovery::primary_lan_ipv4().map(|ip| ip.to_string()),
         download_dir: state.node.config().download_dir.display().to_string(),
+        signaling_addr,
     }
+}
+
+#[tauri::command]
+fn get_local_status(state: State<'_, AppState>) -> LocalStatus {
+    build_local_status(&state)
+}
+
+#[tauri::command]
+fn set_device_name(state: State<'_, AppState>, name: String) -> Result<LocalStatus, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Device name cannot be empty".to_string());
+    }
+    let updated = state.node.set_device_name(trimmed);
+    let snapshot = {
+        let mut guard = state
+            .settings
+            .lock()
+            .map_err(|_| "settings lock error".to_string())?;
+        guard.device_name = Some(updated);
+        guard.clone()
+    };
+    persist_desktop_settings(state.settings_path.as_deref(), &snapshot)?;
+    Ok(build_local_status(&state))
+}
+
+#[tauri::command]
+fn set_signaling_addr(
+    state: State<'_, AppState>,
+    signaling_addr: Option<String>,
+) -> Result<LocalStatus, String> {
+    let normalized = match signaling_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(normalize_signaling_addr(raw).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let snapshot = {
+        let mut guard = state
+            .settings
+            .lock()
+            .map_err(|_| "settings lock error".to_string())?;
+        guard.signaling_addr = normalized;
+        guard.clone()
+    };
+    persist_desktop_settings(state.settings_path.as_deref(), &snapshot)?;
+    Ok(build_local_status(&state))
 }
 
 #[tauri::command]
@@ -61,18 +146,21 @@ async fn add_manual_peer(
     address: String,
     _name: Option<String>,
 ) -> Result<DiscoveredPeer, String> {
-    let addrs = match HollowSendNode::parse_remote_target(&address).map_err(|e| e.to_string())? {
-        RemoteTarget::Direct(addr) => vec![addr],
-        RemoteTarget::DirectCandidates(addrs) => addrs,
-        RemoteTarget::InviteCode(_) => {
-            return Err(
-                "Enter a valid IP or IP:port (e.g. 192.168.1.10 or 192.168.1.10:48722)".to_string(),
-            );
-        }
-    };
+    let target = HollowSendNode::parse_remote_target(&address).map_err(|e| e.to_string())?;
+    if matches!(target, RemoteTarget::Invite { .. }) && !address.trim().starts_with("hollowsend://")
+    {
+        return Err(
+            "Enter a valid IP, IP:port, or host:port (e.g. 192.168.1.10:48722)".to_string(),
+        );
+    }
+    let configured_sig = state
+        .settings
+        .lock()
+        .ok()
+        .and_then(|g| g.signaling_addr.clone());
     let node = Arc::clone(&state.node);
     let peer = node
-        .request_pair_candidates(&addrs)
+        .connect_remote_target(&address, configured_sig.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.peers.lock() {
@@ -107,6 +195,7 @@ async fn send_files(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     peer_addrs: Vec<String>,
+    remote_route: Option<RemoteRoute>,
     peer_name: String,
     file_paths: Vec<String>,
 ) -> Result<String, String> {
@@ -117,7 +206,7 @@ async fn send_files(
                 .map_err(|e| format!("Invalid peer address '{raw}': {e}"))
         })
         .collect::<Result<_, _>>()?;
-    if addrs.is_empty() {
+    if addrs.is_empty() && remote_route.is_none() {
         return Err("Peer has no reachable address".to_string());
     }
     if file_paths.is_empty() {
@@ -141,7 +230,7 @@ async fn send_files(
 
     let node = Arc::clone(&state.node);
     let result = node
-        .send_files_candidates(&addrs, &peer_name, &outgoing, cancel)
+        .send_files_with_route(&addrs, remote_route.as_ref(), &peer_name, &outgoing, cancel)
         .await;
 
     if let Ok(mut map) = state.active_cancellations.lock() {
@@ -234,31 +323,26 @@ async fn generate_remote_invite(
         .into_iter()
         .map(|ip| SocketAddr::new(std::net::IpAddr::V4(ip), port))
         .collect();
-    let invite = state.node.generate_remote_invite(&local_addrs);
+    let saved_sig = state
+        .settings
+        .lock()
+        .ok()
+        .and_then(|g| g.signaling_addr.clone());
+    let effective_sig = signaling_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(saved_sig);
 
-    if let Some(sig_raw) = signaling_addr
-        && !sig_raw.trim().is_empty()
-    {
-        let sig_addr: SocketAddr = sig_raw
-            .trim()
-            .parse()
-            .map_err(|e| format!("Invalid signaling address: {e}"))?;
-        let resp = send_signal_request(
-            sig_addr,
-            &SignalRequest::RegisterInvite {
-                code: invite.code.clone(),
-                device: state.node.local_device_info(),
-                reachable_addrs: local_addrs,
-                ttl_secs: 600,
-            },
-        )
-        .await
-        .map_err(|e| format!("Signaling server unreachable: {e}"))?;
-        if resp != SignalResponse::Registered {
-            return Err("Failed to register invite with signaling server".to_string());
-        }
+    if let Some(sig_raw) = effective_sig {
+        let node = Arc::clone(&state.node);
+        return node
+            .generate_remote_invite_with_signaling(&local_addrs, &sig_raw)
+            .await
+            .map_err(|e| e.to_string());
     }
-    Ok(invite)
+    Ok(state.node.generate_remote_invite(&local_addrs))
 }
 
 #[tauri::command]
@@ -267,56 +351,22 @@ async fn connect_remote_target(
     input: String,
     signaling_addr: Option<String>,
 ) -> Result<DiscoveredPeer, String> {
-    let target = HollowSendNode::parse_remote_target(&input).map_err(|e| e.to_string())?;
+    let saved_sig = state
+        .settings
+        .lock()
+        .ok()
+        .and_then(|g| g.signaling_addr.clone());
+    let effective_sig = signaling_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(saved_sig);
     let node = Arc::clone(&state.node);
-    let peer = match target {
-        RemoteTarget::Direct(addr) => node
-            .request_pair_candidates(&[addr])
-            .await
-            .map_err(|e| e.to_string())?,
-        RemoteTarget::DirectCandidates(addrs) => node
-            .request_pair_candidates(&addrs)
-            .await
-            .map_err(|e| e.to_string())?,
-        RemoteTarget::InviteCode(code) => {
-            let sig_raw = signaling_addr
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| {
-                    "Short codes need a relay/signaling server. Scan the QR code or paste the hollowsend:// link instead."
-                        .to_string()
-                })?;
-            let sig_addr: SocketAddr = sig_raw
-                .trim()
-                .parse()
-                .map_err(|e| format!("Invalid signaling address: {e}"))?;
-            match send_signal_request(sig_addr, &SignalRequest::ResolveInvite { code })
-                .await
-                .map_err(|e| format!("Signaling server unreachable: {e}"))?
-            {
-                SignalResponse::Resolved {
-                    reachable_addrs, ..
-                } => {
-                    if reachable_addrs.is_empty() {
-                        return Err("Peer has no reachable address".to_string());
-                    }
-                    node.request_pair_candidates(&reachable_addrs)
-                        .await
-                        .map_err(|e| e.to_string())?
-                }
-                SignalResponse::NotFound => return Err("Connection code not found".to_string()),
-                SignalResponse::Expired => return Err("Connection code expired".to_string()),
-                SignalResponse::AlreadyUsed => {
-                    return Err("Connection code was already used".to_string());
-                }
-                SignalResponse::Error { message } => return Err(message),
-                SignalResponse::Registered
-                | SignalResponse::RelayWaiting
-                | SignalResponse::RelayPaired => {
-                    return Err("Unexpected signaling response".to_string());
-                }
-            }
-        }
-    };
+    let peer = node
+        .connect_remote_target(&input, effective_sig.as_deref())
+        .await
+        .map_err(|e| e.to_string())?;
 
     if let Ok(mut guard) = state.peers.lock() {
         guard.insert(peer.device.device_id, peer.clone());
@@ -455,13 +505,22 @@ pub fn run() {
             let download_dir = default_download_dir(app.handle());
             let _ = std::fs::create_dir_all(&download_dir);
             let config_dir = app.path().app_config_dir().ok();
+            let settings_path = config_dir.as_ref().map(|dir| dir.join("settings.json"));
+            let settings = load_desktop_settings(settings_path.as_deref());
+            let initial_name = settings
+                .device_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&hostname)
+                .to_string();
             let identity_path = config_dir
                 .as_ref()
                 .map(|dir| dir.join("device_identity.json"));
             let trust_store_path = config_dir.map(|dir| dir.join("trusted_peers.json"));
 
             let node = HollowSendNode::new(HollowSendConfig {
-                device_name: hostname.clone(),
+                device_name: initial_name,
                 platform: current_platform(),
                 listen_port: 48722,
                 download_dir,
@@ -470,11 +529,19 @@ pub fn run() {
                 ..Default::default()
             });
 
+            let initial_peers: HashMap<Uuid, DiscoveredPeer> = node
+                .remembered_remote_peers()
+                .into_iter()
+                .map(|peer| (peer.device.device_id, peer))
+                .collect();
+
             app.manage(AppState {
                 node: Arc::clone(&node),
                 listen_port: Mutex::new(None),
-                peers: Mutex::new(HashMap::new()),
+                peers: Mutex::new(initial_peers),
                 active_cancellations: Mutex::new(HashMap::new()),
+                settings_path,
+                settings: Mutex::new(settings),
             });
 
             let app_handle = app.handle().clone();
@@ -548,6 +615,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_local_status,
+            set_device_name,
+            set_signaling_addr,
             list_peers,
             add_manual_peer,
             remove_peer,

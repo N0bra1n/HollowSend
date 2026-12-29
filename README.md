@@ -16,7 +16,7 @@
 
 HollowSend is under active development. The repository currently includes an Android app, a Tauri 2 desktop app, shared Rust networking/transfer crates, and an optional self-hosted signaling server.
 
-QR/link invitations include all available local IPv4 addresses, and pairing and file transfers try those candidates in sequence with per-address timeouts. This helps when a device has multiple network interfaces or one advertised address is unreachable. On Android 17+, the app requests the `ACCESS_LOCAL_NETWORK` runtime permission at startup because the OS blocks LAN sockets without it. Connections are still direct: the signaling server relay is not integrated, so restrictive NATs are unsupported. Android short-code resolution is not implemented yet, and Windows builds have not been verified in this project.
+QR/link invitations include all available local IPv4 addresses and an optional signaling server address (`&sig=`). Pairing and file transfers try direct candidates in sequence with per-address timeouts, and automatically fall back to the signaling server's end-to-end encrypted relay when peers are on different networks. On Android 17+, the app requests the `ACCESS_LOCAL_NETWORK` runtime permission at startup because the OS blocks LAN sockets without it. Windows builds have not been verified in this project.
 
 ## Releases
 
@@ -29,11 +29,11 @@ Prebuilt artifacts are published on the [GitHub Releases](https://github.com/N0b
 
 - **Peer discovery:** LAN discovery using mDNS/DNS-SD and UDP multicast/broadcast, with manual address entry.
 - **Authenticated pairing:** TLS sessions with channel-bound Ed25519 device authentication, explicit pairing approval, and a 120-second pairing response timeout.
-- **LAN invitations:** QR codes and links include multiple local address candidates; pairing and transfers try them sequentially.
+- **Remote invitations & relay:** QR codes, `hollowsend://` links, and short codes (`XXXX-YYYY`) work both on LAN and remotely through the optional signaling/relay server, with CameraX QR scanning on Android and customizable device names in Settings.
 - **Streaming transfers:** Bounded chunks, progress events, cancellation, resume offsets, and BLAKE3 integrity verification.
-- **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, Android 17+ local-network permission handling, and JNI bindings to the Rust core.
+- **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, CameraX + ML Kit QR scanner, Android 17+ local-network permission handling, and JNI bindings to the Rust core.
 - **Desktop app:** Tauri 2 backend with a React/TypeScript UI, native file dialogs, tray integration, notifications, Linux AppImage packaging, and application/tray icons.
-- **Optional signaling:** A self-hostable TCP service for expiring, single-use invitation codes. Its raw TCP relay endpoint is not yet integrated into the clients.
+- **Optional signaling:** A self-hostable TCP service for expiring, single-use invitation codes and end-to-end encrypted TCP relay bridging when direct connections fail.
 
 ## Requirements
 

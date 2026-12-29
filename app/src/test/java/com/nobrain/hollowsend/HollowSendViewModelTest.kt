@@ -23,4 +23,26 @@ class HollowSendViewModelTest {
         vm.addManualPeer("   ")
         assertTrue(vm.peers.isEmpty())
     }
+
+    @Test
+    fun updateDeviceName_trimsAndRejectsBlank() {
+        val vm = HollowSendViewModel()
+        vm.updateDeviceName("  My Pixel  ")
+        assertEquals("My Pixel", vm.deviceName)
+        assertEquals("Device name saved as \"My Pixel\"", vm.noticeMessage)
+
+        vm.updateDeviceName("   ")
+        assertEquals("My Pixel", vm.deviceName)
+        assertEquals("Device name cannot be empty", vm.statusMessage)
+    }
+
+    @Test
+    fun updateSignalingAddr_trimsAndClears() {
+        val vm = HollowSendViewModel()
+        vm.updateSignalingAddr("  relay.example.com:48730  ")
+        assertEquals("relay.example.com:48730", vm.signalingAddr)
+
+        vm.updateSignalingAddr("   ")
+        assertEquals("", vm.signalingAddr)
+    }
 }

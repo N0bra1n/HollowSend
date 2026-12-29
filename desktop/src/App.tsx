@@ -11,11 +11,18 @@ interface DeviceInfo {
   fingerprint: string;
 }
 
+interface RemoteRoute {
+  signaling_addr: string;
+  outbound_session_id: string;
+  inbound_session_id: string;
+}
+
 interface LocalStatus {
   device: DeviceInfo;
   listen_port: number | null;
   lan_ip: string | null;
   download_dir: string;
+  signaling_addr?: string | null;
 }
 
 interface DiscoveredPeer {
@@ -24,6 +31,7 @@ interface DiscoveredPeer {
   source: string;
   last_seen: string;
   is_trusted: boolean;
+  remote_route?: RemoteRoute | null;
 }
 
 interface TrustedPeer {
@@ -126,21 +134,44 @@ export default function App() {
   const [manualAddr, setManualAddr] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [signalingAddr, setSignalingAddr] = useState("");
+  const [deviceNameInput, setDeviceNameInput] = useState("");
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [generatedInvite, setGeneratedInvite] = useState<{
     code: string;
     link: string;
     expires_at: string;
+    signaling_addr?: string | null;
     qr_modules: boolean[][];
   } | null>(null);
   const [stagedFiles, setStagedFiles] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("transfer");
 
+  function upsertPeer(peer: DiscoveredPeer) {
+    setPeers((prev) => {
+      const idx = prev.findIndex((p) => p.device.device_id === peer.device.device_id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = peer;
+        return copy;
+      }
+      return [...prev, peer];
+    });
+  }
+
   useEffect(() => {
     invoke<Record<string, string> | null>("get_matugen_colors")
       .then(applyMatugenPalette)
       .catch(() => {});
-    invoke<LocalStatus>("get_local_status").then(setStatus).catch(() => {});
+    invoke<LocalStatus>("get_local_status")
+      .then((loaded) => {
+        setStatus(loaded);
+        setDeviceNameInput(loaded.device.name);
+        if (loaded.signaling_addr) {
+          setSignalingAddr(loaded.signaling_addr);
+        }
+      })
+      .catch(() => {});
     invoke<DiscoveredPeer[]>("list_peers").then(setPeers).catch(() => {});
     invoke<TrustedPeer[]>("list_trusted_peers").then(setTrustedPeers).catch(() => {});
 
@@ -189,7 +220,7 @@ export default function App() {
         address: manualAddr,
         name: null,
       });
-      setPeers((prev) => [...prev, peer]);
+      upsertPeer(peer);
       setManualAddr("");
       invoke<TrustedPeer[]>("list_trusted_peers").then(setTrustedPeers).catch(() => {});
     } catch (err) {
@@ -207,7 +238,7 @@ export default function App() {
   async function handleSendFiles(peer: DiscoveredPeer) {
     setErrorMsg(null);
     const addrs = peer.addresses.filter((addr) => addr.length > 0);
-    if (addrs.length === 0) {
+    if (addrs.length === 0 && !peer.remote_route) {
       setErrorMsg("Peer has no reachable address.");
       return;
     }
@@ -220,6 +251,7 @@ export default function App() {
     try {
       await invoke("send_files", {
         peerAddrs: addrs,
+        remoteRoute: peer.remote_route ?? null,
         peerName: peer.device.name,
         filePaths,
       });
@@ -251,9 +283,44 @@ export default function App() {
         code: string;
         link: string;
         expires_at: string;
+        signaling_addr?: string | null;
         qr_modules: boolean[][];
-      }>("generate_remote_invite", { signalingAddr: signalingAddr || null });
+      }>("generate_remote_invite", { signalingAddr: signalingAddr.trim() || null });
       setGeneratedInvite(inv);
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  }
+
+  async function handleSaveDeviceName() {
+    setErrorMsg(null);
+    setSettingsNotice(null);
+    try {
+      const updated = await invoke<LocalStatus>("set_device_name", {
+        name: deviceNameInput,
+      });
+      setStatus(updated);
+      setDeviceNameInput(updated.device.name);
+      setSettingsNotice("Device name updated.");
+    } catch (err) {
+      setErrorMsg(String(err));
+    }
+  }
+
+  async function handleSaveSignalingServer(value: string | null) {
+    setErrorMsg(null);
+    setSettingsNotice(null);
+    try {
+      const updated = await invoke<LocalStatus>("set_signaling_addr", {
+        signalingAddr: value,
+      });
+      setStatus(updated);
+      setSignalingAddr(updated.signaling_addr ?? "");
+      setSettingsNotice(
+        updated.signaling_addr
+          ? `Signaling server saved: ${updated.signaling_addr}`
+          : "Signaling server cleared."
+      );
     } catch (err) {
       setErrorMsg(String(err));
     }
@@ -338,6 +405,11 @@ export default function App() {
               <code className="muted" style={{ wordBreak: "break-all", textAlign: "center" }}>
                 {generatedInvite.link}
               </code>
+              <span className="muted" style={{ fontSize: "0.8rem", textAlign: "center" }}>
+                {generatedInvite.signaling_addr
+                  ? `LAN + Remote Relay (${generatedInvite.signaling_addr}) active.`
+                  : "LAN only. Configure a signaling server in Settings for remote internet connections."}
+              </span>
               <span className="muted" style={{ fontSize: "0.8rem", textAlign: "center" }}>
                 Share this with the other device. When it connects, approve the pairing request here.
               </span>
@@ -438,7 +510,8 @@ export default function App() {
                     <div>
                       <strong>{peer.device.name}</strong>
                       <div className="muted">
-                        {peer.device.platform} · {peer.addresses[0] ?? "no address"}
+                        {peer.device.platform} ·{" "}
+                        {peer.addresses[0] ?? (peer.remote_route ? "Remote relay" : "no address")}
                       </div>
                     </div>
                     <div className="row">
@@ -501,10 +574,11 @@ export default function App() {
                   try {
                     const peer = await invoke<DiscoveredPeer>("connect_remote_target", {
                       input: inviteCode,
-                      signalingAddr: signalingAddr || null,
+                      signalingAddr: signalingAddr.trim() || null,
                     });
-                    setPeers((prev) => [...prev, peer]);
+                    upsertPeer(peer);
                     setInviteCode("");
+                    invoke<TrustedPeer[]>("list_trusted_peers").then(setTrustedPeers).catch(() => {});
                   } catch (err) {
                     setErrorMsg(String(err));
                   }
@@ -602,6 +676,69 @@ export default function App() {
         </main>
       ) : (
         <main className="stack">
+          {errorMsg && (
+            <div className="banner-error" role="alert">
+              <span>{errorMsg}</span>
+              <button className="btn-text" onClick={() => setErrorMsg(null)}>
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {settingsNotice && (
+            <div className="banner-staged">
+              <span>{settingsNotice}</span>
+              <button className="btn-text" onClick={() => setSettingsNotice(null)}>
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          <section className="card">
+            <h2>Device Identity</h2>
+            <p className="muted" style={{ marginBottom: 10 }}>
+              This name is shown to other devices during discovery, pairing, and file transfers.
+            </p>
+            <div className="row">
+              <input
+                type="text"
+                placeholder="Device name"
+                value={deviceNameInput}
+                onChange={(e) => setDeviceNameInput(e.target.value)}
+                aria-label="Device name"
+              />
+              <button
+                className="btn-primary"
+                disabled={!deviceNameInput.trim()}
+                onClick={handleSaveDeviceName}
+              >
+                Save
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>Remote Signaling / Relay</h2>
+            <p className="muted" style={{ marginBottom: 10 }}>
+              Optional self-hosted signaling server (host:48730) for remote QR/link invitations and relay fallback across networks.
+            </p>
+            <div className="row">
+              <input
+                type="text"
+                placeholder="Signaling server (host:48730)"
+                value={signalingAddr}
+                onChange={(e) => setSignalingAddr(e.target.value)}
+                aria-label="Signaling server address"
+              />
+              <button
+                className="btn-primary"
+                onClick={() => handleSaveSignalingServer(signalingAddr.trim() || null)}
+              >
+                Save
+              </button>
+            </div>
+          </section>
+
           <section className="card">
             <h2>Core & Security</h2>
             <p className="muted" style={{ marginBottom: 6 }}>

@@ -9,9 +9,11 @@ use chrono::{DateTime, Duration, Utc};
 use hs_protocol::DeviceInfo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 const MAX_SIGNAL_FRAME_BYTES: usize = 64 * 1024;
 
@@ -37,10 +39,13 @@ pub enum SignalRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SignalResponse {
-    Registered,
+    Registered {
+        relay_session_id: String,
+    },
     Resolved {
         device: DeviceInfo,
         reachable_addrs: Vec<SocketAddr>,
+        relay_session_id: String,
     },
     RelayWaiting,
     RelayPaired,
@@ -55,12 +60,14 @@ pub enum SignalResponse {
 struct StoredInvite {
     device: DeviceInfo,
     reachable_addrs: Vec<SocketAddr>,
+    relay_session_id: String,
     expires_at: DateTime<Utc>,
     consumed: bool,
 }
 
 struct WaitingRelay {
-    stream: TcpStream,
+    id: Uuid,
+    tx: oneshot::Sender<TcpStream>,
     created_at: DateTime<Utc>,
 }
 
@@ -71,8 +78,12 @@ pub struct SignalingState {
 }
 
 enum RelaySlotResult {
-    Parked,
-    Paired(TcpStream, TcpStream),
+    Parked {
+        waiter_id: Uuid,
+        stream: TcpStream,
+        rx: oneshot::Receiver<TcpStream>,
+    },
+    Paired,
     LockError(TcpStream),
 }
 
@@ -95,16 +106,18 @@ impl SignalingState {
                 ttl_secs,
             } => {
                 let ttl = ttl_secs.clamp(30, 1800) as i64;
+                let relay_session_id = Uuid::new_v4().to_string().to_uppercase();
                 guard.insert(
                     code.trim().to_uppercase(),
                     StoredInvite {
                         device,
                         reachable_addrs,
+                        relay_session_id: relay_session_id.clone(),
                         expires_at: now + Duration::seconds(ttl),
                         consumed: false,
                     },
                 );
-                SignalResponse::Registered
+                SignalResponse::Registered { relay_session_id }
             }
             SignalRequest::ResolveInvite { code } => {
                 let key = code.trim().to_uppercase();
@@ -117,6 +130,7 @@ impl SignalingState {
                         SignalResponse::Resolved {
                             device: entry.device.clone(),
                             reachable_addrs: entry.reachable_addrs.clone(),
+                            relay_session_id: entry.relay_session_id.clone(),
                         }
                     }
                 }
@@ -130,25 +144,45 @@ impl SignalingState {
     fn take_or_park_relay(
         &self,
         session_id: &str,
-        stream: TcpStream,
+        mut stream: TcpStream,
         now: DateTime<Utc>,
     ) -> RelaySlotResult {
         let Ok(mut guard) = self.relays.lock() else {
             return RelaySlotResult::LockError(stream);
         };
-        // Drop stale waiting relay sockets older than 2 minutes.
-        guard.retain(|_, v| now < v.created_at + Duration::minutes(2));
-        if let Some(waiting) = guard.remove(session_id) {
-            RelaySlotResult::Paired(waiting.stream, stream)
-        } else {
-            guard.insert(
-                session_id.to_string(),
-                WaitingRelay {
-                    stream,
-                    created_at: now,
-                },
-            );
-            RelaySlotResult::Parked
+        guard.retain(|_, v| !v.tx.is_closed() && now < v.created_at + Duration::minutes(30));
+
+        while let Some(waiting) = guard.remove(session_id) {
+            match waiting.tx.send(stream) {
+                Ok(()) => return RelaySlotResult::Paired,
+                Err(returned_stream) => {
+                    stream = returned_stream;
+                }
+            }
+        }
+
+        let waiter_id = Uuid::new_v4();
+        let (tx, rx) = oneshot::channel();
+        guard.insert(
+            session_id.to_string(),
+            WaitingRelay {
+                id: waiter_id,
+                tx,
+                created_at: now,
+            },
+        );
+        RelaySlotResult::Parked {
+            waiter_id,
+            stream,
+            rx,
+        }
+    }
+
+    fn remove_waiter(&self, session_id: &str, waiter_id: Uuid) {
+        if let Ok(mut guard) = self.relays.lock()
+            && guard.get(session_id).is_some_and(|w| w.id == waiter_id)
+        {
+            guard.remove(session_id);
         }
     }
 }
@@ -223,13 +257,70 @@ async fn handle_client(
             return Ok(());
         }
 
+        let _ = stream.set_nodelay(true);
         match state.take_or_park_relay(&key, stream, Utc::now()) {
-            RelaySlotResult::Parked => return Ok(()),
-            RelaySlotResult::Paired(mut peer_a, mut peer_b) => {
-                let _ = write_signal_frame(&mut peer_a, &SignalResponse::RelayPaired).await;
-                let _ = write_signal_frame(&mut peer_b, &SignalResponse::RelayPaired).await;
-                let _ = tokio::io::copy_bidirectional(&mut peer_a, &mut peer_b).await;
-                return Ok(());
+            RelaySlotResult::Paired => return Ok(()),
+            RelaySlotResult::Parked {
+                waiter_id,
+                mut stream,
+                mut rx,
+            } => {
+                if write_signal_frame(&mut stream, &SignalResponse::RelayWaiting)
+                    .await
+                    .is_err()
+                {
+                    state.remove_waiter(&key, waiter_id);
+                    return Ok(());
+                }
+
+                let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(45));
+                keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                keepalive.tick().await;
+                let mut probe = [0u8; 1];
+
+                loop {
+                    tokio::select! {
+                        res = &mut rx => {
+                            let Ok(mut peer_b) = res else {
+                                return Ok(());
+                            };
+                            let _ = peer_b.set_nodelay(true);
+                            if write_signal_frame(&mut stream, &SignalResponse::RelayPaired).await.is_err() {
+                                let _ = write_signal_frame(
+                                    &mut peer_b,
+                                    &SignalResponse::Error {
+                                        message: "waiting peer disconnected".to_string(),
+                                    },
+                                ).await;
+                                return Ok(());
+                            }
+                            if write_signal_frame(&mut peer_b, &SignalResponse::RelayPaired).await.is_err() {
+                                return Ok(());
+                            }
+                            let _ = tokio::io::copy_bidirectional(&mut stream, &mut peer_b).await;
+                            return Ok(());
+                        }
+                        read_res = stream.read(&mut probe) => {
+                            match read_res {
+                                Ok(0) | Err(_) => {
+                                    state.remove_waiter(&key, waiter_id);
+                                    return Ok(());
+                                }
+                                Ok(_) => {
+                                    // Clients must wait for RelayPaired before sending session data.
+                                    state.remove_waiter(&key, waiter_id);
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        _ = keepalive.tick() => {
+                            if write_signal_frame(&mut stream, &SignalResponse::RelayWaiting).await.is_err() {
+                                state.remove_waiter(&key, waiter_id);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
             }
             RelaySlotResult::LockError(mut s) => {
                 let _ = write_signal_frame(
@@ -262,19 +353,19 @@ async fn write_signal_frame(
     Ok(())
 }
 
-/// Sends a single signaling request to `server_addr` and returns the response.
-pub async fn send_signal_request(
-    server_addr: SocketAddr,
+async fn write_signal_request(
+    stream: &mut TcpStream,
     req: &SignalRequest,
-) -> Result<SignalResponse, std::io::Error> {
-    let mut stream = TcpStream::connect(server_addr).await?;
+) -> Result<(), std::io::Error> {
     let payload = serde_json::to_vec(req)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let len = payload.len() as u32;
     stream.write_all(&len.to_be_bytes()).await?;
     stream.write_all(&payload).await?;
-    stream.flush().await?;
+    stream.flush().await
+}
 
+async fn read_signal_response(stream: &mut TcpStream) -> Result<SignalResponse, std::io::Error> {
     let mut resp_len_buf = [0u8; 4];
     stream.read_exact(&mut resp_len_buf).await?;
     let resp_len = u32::from_be_bytes(resp_len_buf) as usize;
@@ -288,6 +379,49 @@ pub async fn send_signal_request(
     stream.read_exact(&mut resp_buf).await?;
     serde_json::from_slice(&resp_buf)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Sends a single signaling request to `server_addr` and returns the response.
+pub async fn send_signal_request(
+    server_addr: impl ToSocketAddrs,
+    req: &SignalRequest,
+) -> Result<SignalResponse, std::io::Error> {
+    let mut stream = TcpStream::connect(server_addr).await?;
+    write_signal_request(&mut stream, req).await?;
+    read_signal_response(&mut stream).await
+}
+
+/// Opens an outbound opaque relay channel and waits until the server pairs it
+/// with the peer using the same `session_id`. The returned stream is ready for
+/// the end-to-end TLS handshake; the signaling server only forwards raw bytes.
+pub async fn connect_relay_stream(
+    server_addr: impl ToSocketAddrs,
+    session_id: &str,
+) -> Result<TcpStream, std::io::Error> {
+    let mut stream = TcpStream::connect(server_addr).await?;
+    stream.set_nodelay(true)?;
+    write_signal_request(
+        &mut stream,
+        &SignalRequest::RelayConnect {
+            session_id: session_id.to_string(),
+        },
+    )
+    .await?;
+    loop {
+        match read_signal_response(&mut stream).await? {
+            SignalResponse::RelayPaired => return Ok(stream),
+            SignalResponse::RelayWaiting => continue,
+            SignalResponse::Error { message } => {
+                return Err(std::io::Error::other(message));
+            }
+            other => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("unexpected relay response: {other:?}"),
+                ));
+            }
+        }
+    }
 }
 
 pub fn log_startup(addr: SocketAddr) {
@@ -327,7 +461,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(reg, SignalResponse::Registered);
+        let SignalResponse::Registered {
+            relay_session_id: registered_relay,
+        } = reg
+        else {
+            panic!("expected Registered");
+        };
+        assert!(!registered_relay.is_empty());
 
         let first = send_signal_request(
             addr,
@@ -341,7 +481,8 @@ mod tests {
             first,
             SignalResponse::Resolved {
                 device: dev,
-                reachable_addrs: vec![peer_addr]
+                reachable_addrs: vec![peer_addr],
+                relay_session_id: registered_relay,
             }
         );
 
@@ -365,34 +506,12 @@ mod tests {
             .await
             .unwrap();
 
-        async fn dial_relay(server: SocketAddr, session_id: &str) -> (TcpStream, SignalResponse) {
-            let mut s = TcpStream::connect(server).await.unwrap();
-            let req = SignalRequest::RelayConnect {
-                session_id: session_id.to_string(),
-            };
-            let payload = serde_json::to_vec(&req).unwrap();
-            s.write_all(&(payload.len() as u32).to_be_bytes())
-                .await
-                .unwrap();
-            s.write_all(&payload).await.unwrap();
-            s.flush().await.unwrap();
-
-            let mut len_buf = [0u8; 4];
-            s.read_exact(&mut len_buf).await.unwrap();
-            let mut resp_buf = vec![0u8; u32::from_be_bytes(len_buf) as usize];
-            s.read_exact(&mut resp_buf).await.unwrap();
-            let resp: SignalResponse = serde_json::from_slice(&resp_buf).unwrap();
-            (s, resp)
-        }
-
-        let task_a = tokio::spawn(dial_relay(addr, "SESSION-42"));
+        let task_a = tokio::spawn(connect_relay_stream(addr, "SESSION-42"));
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        let task_b = tokio::spawn(dial_relay(addr, "session-42"));
+        let task_b = tokio::spawn(connect_relay_stream(addr, "session-42"));
 
-        let (mut peer_a, resp_a) = task_a.await.unwrap();
-        let (mut peer_b, resp_b) = task_b.await.unwrap();
-        assert_eq!(resp_a, SignalResponse::RelayPaired);
-        assert_eq!(resp_b, SignalResponse::RelayPaired);
+        let mut peer_a = task_a.await.unwrap().unwrap();
+        let mut peer_b = task_b.await.unwrap().unwrap();
 
         peer_a.write_all(b"encrypted-blob-from-a").await.unwrap();
         peer_a.flush().await.unwrap();

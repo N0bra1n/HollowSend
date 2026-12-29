@@ -1,6 +1,10 @@
 package com.nobrain.hollowsend.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
@@ -54,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,15 +74,20 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 
 @Composable
 fun HollowSendScreen(
     isNativeLoaded: Boolean,
     listenPort: Int?,
+    deviceName: String,
+    signalingAddr: String,
+    localFingerprint: String?,
     stagedFiles: List<AndroidStagedFileUi>,
     peers: List<AndroidPeerUi>,
     trustedPeers: List<AndroidTrustedPeerUi>,
@@ -83,9 +96,11 @@ fun HollowSendScreen(
     pendingOffer: AndroidIncomingOfferUi?,
     generatedInvite: AndroidRemoteInviteUi?,
     statusMessage: String?,
+    noticeMessage: String?,
     onPickFiles: () -> Unit,
     onRemoveStagedFile: (Uri) -> Unit,
     onAddManualPeer: (String) -> Unit,
+    onConnectRemote: (String) -> Unit,
     onRemovePeer: (String) -> Unit,
     onSendToPeer: (AndroidPeerUi) -> Unit,
     onRespondPair: (Boolean) -> Unit,
@@ -93,11 +108,47 @@ fun HollowSendScreen(
     onGenerateInvite: () -> Unit,
     onDismissInvite: () -> Unit,
     onRevokeTrustedPeer: (String) -> Unit,
+    onSaveDeviceName: (String) -> Unit,
+    onSaveSignalingAddr: (String) -> Unit,
+    onDismissStatus: () -> Unit,
+    onDismissNotice: () -> Unit,
+    onReportError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showSettings by rememberSaveable { mutableStateOf(false) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
     var inviteCode by rememberSaveable { mutableStateOf("") }
     var manualAddress by rememberSaveable { mutableStateOf("") }
+    var deviceNameDraft by rememberSaveable { mutableStateOf(deviceName) }
+    var signalingDraft by rememberSaveable { mutableStateOf(signalingAddr) }
+
+    LaunchedEffect(deviceName) {
+        deviceNameDraft = deviceName
+    }
+    LaunchedEffect(signalingAddr) {
+        signalingDraft = signalingAddr
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        } else {
+            onReportError("Camera permission is needed to scan QR codes.")
+        }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onQrScanned = { scanned ->
+                showQrScanner = false
+                onConnectRemote(scanned)
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
 
     if (pendingPair != null) {
         AlertDialog(
@@ -183,6 +234,15 @@ fun HollowSendScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
+                        text = if (generatedInvite.signalingAddr != null) {
+                            "LAN + Remote Relay (${generatedInvite.signalingAddr}) active."
+                        } else {
+                            "LAN only. Configure a signaling server in Settings for remote internet connections."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
                         text = "Share this with the other device. When it connects, approve the pairing request here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -243,12 +303,45 @@ fun HollowSendScreen(
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = statusMessage,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(14.dp),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = statusMessage,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onDismissStatus) {
+                                    Text("Dismiss")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (noticeMessage != null) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = noticeMessage,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onDismissNotice) {
+                                    Text("OK")
+                                }
+                            }
                         }
                     }
                 }
@@ -292,14 +385,20 @@ fun HollowSendScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(peer.name, style = MaterialTheme.typography.bodyLarge)
+                                            val routeLabel = peer.address.ifBlank {
+                                                if (peer.remoteRouteJson != null) "Remote relay" else "no address"
+                                            }
                                             Text(
-                                                "${peer.platform} · ${peer.address}",
+                                                "${peer.platform} · $routeLabel",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Button(onClick = { onSendToPeer(peer) }) {
+                                            Button(
+                                                onClick = { onSendToPeer(peer) },
+                                                enabled = peer.hasReachableRoute
+                                            ) {
                                                 Icon(
                                                     Icons.AutoMirrored.Rounded.Send,
                                                     contentDescription = null,
@@ -352,27 +451,61 @@ fun HollowSendScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text("Remote Connection", style = MaterialTheme.typography.titleMedium)
                             Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = inviteCode,
+                                onValueChange = { inviteCode = it },
+                                label = { Text("Link, code (XXXX-YYYY), or IP:port") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = inviteCode,
-                                    onValueChange = { inviteCode = it },
-                                    label = { Text("Paste invitation link or IP:port") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
                                 Button(
                                     onClick = {
-                                        onAddManualPeer(inviteCode)
+                                        onConnectRemote(inviteCode)
                                         inviteCode = ""
                                     },
-                                    enabled = inviteCode.isNotBlank()
+                                    enabled = inviteCode.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Connect")
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.CAMERA
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            showQrScanner = true
+                                        } else {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.QrCodeScanner,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Scan QR")
+                                }
                             }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (signalingAddr.isNotBlank()) {
+                                    "Signaling relay: $signalingAddr"
+                                } else {
+                                    "Tip: configure a signaling server in Settings for short codes and internet relay."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -508,9 +641,121 @@ fun HollowSendScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (statusMessage != null) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = statusMessage,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onDismissStatus) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+
+                if (noticeMessage != null) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = noticeMessage,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onDismissNotice) {
+                                Text("OK")
+                            }
+                        }
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Device Identity", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "This name is shown on other devices when pairing or transferring files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = deviceNameDraft,
+                                onValueChange = { deviceNameDraft = it },
+                                label = { Text("Device name") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { onSaveDeviceName(deviceNameDraft) },
+                                enabled = deviceNameDraft.isNotBlank()
+                            ) {
+                                Text("Save")
+                            }
+                        }
+                    }
+                }
+
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Remote Signaling / Relay", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Optional self-hosted signaling server (host:48730) for remote QR/link connections across networks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = signalingDraft,
+                                onValueChange = { signalingDraft = it },
+                                label = { Text("Signaling server (host:48730)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = { onSaveSignalingAddr(signalingDraft) }) {
+                                Text("Save")
+                            }
+                        }
+                    }
+                }
+
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -518,6 +763,11 @@ fun HollowSendScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text("Core & Security", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Device name: $deviceName",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Text(
                             text = "Native FFI library loaded: $isNativeLoaded",
                             style = MaterialTheme.typography.bodyMedium,
@@ -527,6 +777,14 @@ fun HollowSendScreen(
                             Text(
                                 text = "Listening port: $listenPort",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (localFingerprint != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Fingerprint: $localFingerprint",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

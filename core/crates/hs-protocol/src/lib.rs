@@ -1,6 +1,8 @@
 //! Wire protocol definitions, versioned control messages, and path safety validation
 //! for HollowSend.
 
+use std::net::SocketAddr;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -15,7 +17,7 @@ pub const MAX_CONTROL_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 /// Supported device platforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePlatform {
     Android,
@@ -23,6 +25,7 @@ pub enum DevicePlatform {
     Windows,
     MacOs,
     Ios,
+    #[default]
     Unknown,
 }
 
@@ -35,6 +38,66 @@ pub struct DeviceInfo {
     pub protocol_version: u16,
     /// Hex-encoded BLAKE3 fingerprint of the device's Ed25519 identity public key.
     pub fingerprint: String,
+}
+
+/// Default TCP port for the optional HollowSend signaling & relay service.
+pub const DEFAULT_SIGNALING_PORT: u16 = 48730;
+
+/// Authenticated relay route remembered for a paired remote device.
+///
+/// Both sides connect outbound to `signaling_addr`: this node dials
+/// `outbound_session_id` to reach the peer and listens for the peer on
+/// `inbound_session_id`. Both directional sessions are still protected by the
+/// same channel-bound TLS + Ed25519 authentication as direct connections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteRoute {
+    pub signaling_addr: String,
+    pub outbound_session_id: String,
+    pub inbound_session_id: String,
+}
+
+/// Derives the relay session ID the peer uses to reach the other side.
+pub fn reverse_relay_session_id(session_id: &str) -> String {
+    format!("{}-R", session_id.trim().to_uppercase())
+}
+
+/// Normalizes a user-supplied signaling server target (`host:port`, `ip:port`,
+/// `[ipv6]:port`, or bare `host`/`ip` using [`DEFAULT_SIGNALING_PORT`]).
+pub fn normalize_signaling_addr(raw: &str) -> Result<String, ProtocolError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('&')
+    {
+        return Err(ProtocolError::InvalidPath(format!(
+            "invalid signaling server '{raw}'"
+        )));
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return Ok(addr.to_string());
+    }
+    if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+        return Ok(SocketAddr::new(ip, DEFAULT_SIGNALING_PORT).to_string());
+    }
+    if let Some((host, port_str)) = trimmed.rsplit_once(':')
+        && !host.is_empty()
+        && !host.contains(':')
+    {
+        let port: u16 = port_str
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or_else(|| ProtocolError::InvalidPath(format!("invalid port in '{raw}'")))?;
+        return Ok(format!("{host}:{port}"));
+    }
+    if trimmed.contains(':') {
+        return Err(ProtocolError::InvalidPath(format!(
+            "invalid signaling server '{raw}'"
+        )));
+    }
+    Ok(format!("{trimmed}:{DEFAULT_SIGNALING_PORT}"))
 }
 
 /// Metadata for a single file or relative path in a transfer offer.

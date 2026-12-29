@@ -265,8 +265,12 @@ impl ServerCertVerifier for ChannelBoundCertVerifier {
 pub struct TrustedPeer {
     pub device_id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub platform: hs_protocol::DevicePlatform,
     pub fingerprint: String,
     pub paired_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_route: Option<hs_protocol::RemoteRoute>,
 }
 
 /// Storage abstraction for trusted devices.
@@ -492,8 +496,10 @@ mod tests {
         let peer = TrustedPeer {
             device_id: Uuid::new_v4(),
             name: "Workstation".to_string(),
+            platform: hs_protocol::DevicePlatform::Linux,
             fingerprint: "abc123".to_string(),
             paired_at: Utc::now(),
+            remote_route: None,
         };
 
         {

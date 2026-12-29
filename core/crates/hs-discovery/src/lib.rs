@@ -7,13 +7,13 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use hs_protocol::DeviceInfo;
+use hs_protocol::{DeviceInfo, RemoteRoute};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, Protocol, Socket, Type};
 use thiserror::Error;
 use tokio::net::UdpSocket;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -66,6 +66,10 @@ pub struct DiscoveredPeer {
     pub source: DiscoverySource,
     pub last_seen: DateTime<Utc>,
     pub is_trusted: bool,
+    /// Present when the peer was reached through a signaling relay or resolved
+    /// through one, so later transfers can fall back to the same relay route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_route: Option<RemoteRoute>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +141,7 @@ impl PeerRegistry {
                 source,
                 last_seen: now,
                 is_trusted,
+                remote_route: None,
             });
 
         entry.device = device;
@@ -179,7 +184,8 @@ impl PeerRegistry {
 
 /// Coordinates mDNS, UDP multicast/broadcast fallback, and manual peer registration.
 pub struct DiscoveryService {
-    local_device: DeviceInfo,
+    local_device: RwLock<DeviceInfo>,
+    name_tx: watch::Sender<String>,
     transfer_port: u16,
     config: DiscoveryConfig,
     registry: Arc<PeerRegistry>,
@@ -189,13 +195,33 @@ pub struct DiscoveryService {
 impl DiscoveryService {
     pub fn new(local_device: DeviceInfo, transfer_port: u16, config: DiscoveryConfig) -> Arc<Self> {
         let (events, _) = broadcast::channel(128);
+        let (name_tx, _) = watch::channel(local_device.name.clone());
         Arc::new(Self {
-            local_device,
+            local_device: RwLock::new(local_device),
+            name_tx,
             transfer_port,
             config,
             registry: Arc::new(PeerRegistry::default()),
             events,
         })
+    }
+
+    pub fn local_device(&self) -> DeviceInfo {
+        self.local_device
+            .read()
+            .expect("local device lock poisoned")
+            .clone()
+    }
+
+    pub fn set_device_name(&self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.local_device.write() {
+            guard.name = trimmed.to_string();
+        }
+        let _ = self.name_tx.send(trimmed.to_string());
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DiscoveryEvent> {
@@ -256,33 +282,40 @@ impl DiscoveryService {
         });
     }
 
-    async fn run_mdns(&self, cancel: CancellationToken) -> Result<(), DiscoveryError> {
-        let mdns = ServiceDaemon::new().map_err(|e| DiscoveryError::Backend(e.to_string()))?;
-        let instance_name = format!("hs-{}", self.local_device.device_id);
-        let host_name = format!("{instance_name}.local.");
+    fn build_mdns_service_info(
+        &self,
+        instance_name: &str,
+        host_name: &str,
+    ) -> Result<ServiceInfo, DiscoveryError> {
+        let local = self.local_device();
         let mut props = HashMap::new();
-        props.insert("id".to_string(), self.local_device.device_id.to_string());
-        props.insert("name".to_string(), self.local_device.name.clone());
-        props.insert("fp".to_string(), self.local_device.fingerprint.clone());
+        props.insert("id".to_string(), local.device_id.to_string());
+        props.insert("name".to_string(), local.name);
+        props.insert("fp".to_string(), local.fingerprint);
         props.insert(
             "plat".to_string(),
-            format!("{:?}", self.local_device.platform).to_lowercase(),
+            format!("{:?}", local.platform).to_lowercase(),
         );
-        props.insert(
-            "ver".to_string(),
-            self.local_device.protocol_version.to_string(),
-        );
+        props.insert("ver".to_string(), local.protocol_version.to_string());
 
-        let service_info = ServiceInfo::new(
+        ServiceInfo::new(
             MDNS_SERVICE_TYPE,
-            &instance_name,
-            &host_name,
+            instance_name,
+            host_name,
             "",
             self.transfer_port,
             props,
         )
-        .map_err(|e| DiscoveryError::Backend(e.to_string()))?
-        .enable_addr_auto();
+        .map_err(|e| DiscoveryError::Backend(e.to_string()))
+        .map(|s| s.enable_addr_auto())
+    }
+
+    async fn run_mdns(&self, cancel: CancellationToken) -> Result<(), DiscoveryError> {
+        let mdns = ServiceDaemon::new().map_err(|e| DiscoveryError::Backend(e.to_string()))?;
+        let local = self.local_device();
+        let instance_name = format!("hs-{}", local.device_id);
+        let host_name = format!("{instance_name}.local.");
+        let service_info = self.build_mdns_service_info(&instance_name, &host_name)?;
 
         mdns.register(service_info)
             .map_err(|e| DiscoveryError::Backend(e.to_string()))?;
@@ -290,6 +323,7 @@ impl DiscoveryService {
         let receiver = mdns
             .browse(MDNS_SERVICE_TYPE)
             .map_err(|e| DiscoveryError::Backend(e.to_string()))?;
+        let mut name_rx = self.name_tx.subscribe();
 
         loop {
             tokio::select! {
@@ -297,14 +331,22 @@ impl DiscoveryService {
                     let _ = mdns.shutdown();
                     break;
                 }
+                changed = name_rx.changed() => {
+                    if changed.is_ok()
+                        && let Ok(updated) = self.build_mdns_service_info(&instance_name, &host_name)
+                    {
+                        let _ = mdns.register(updated);
+                    }
+                }
                 event = receiver.recv_async() => {
+                    let local_now = self.local_device();
                     match event {
                         Ok(ServiceEvent::ServiceResolved(info)) => {
                             let id_str = info.get_property_val_str("id").unwrap_or_default();
                             let Ok(device_id) = Uuid::parse_str(id_str) else {
                                 continue;
                             };
-                            if device_id == self.local_device.device_id {
+                            if device_id == local_now.device_id {
                                 continue;
                             }
                             let name = info
@@ -315,7 +357,7 @@ impl DiscoveryService {
                                 .get_property_val_str("fp")
                                 .unwrap_or_default()
                                 .to_string();
-                            if !fp.is_empty() && fp == self.local_device.fingerprint {
+                            if !fp.is_empty() && fp == local_now.fingerprint {
                                 continue;
                             }
                             let plat = match info.get_property_val_str("plat").unwrap_or_default() {
@@ -400,13 +442,6 @@ impl DiscoveryService {
         let std_sock: StdUdpSocket = socket.into();
         let udp = UdpSocket::from_std(std_sock)?;
 
-        let beacon = DiscoveryBeacon {
-            device: self.local_device.clone(),
-            transfer_port: self.transfer_port,
-        };
-        let beacon_bytes =
-            serde_json::to_vec(&beacon).map_err(|e| DiscoveryError::Backend(e.to_string()))?;
-
         let mut buf = [0u8; 4096];
         let mut tick =
             tokio::time::interval(Duration::from_secs(self.config.announce_interval_secs));
@@ -415,13 +450,19 @@ impl DiscoveryService {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = tick.tick() => {
-                    if self.config.enable_udp_multicast {
-                        let mcast_target = SocketAddrV4::new(multicast_ip, self.config.discovery_port);
-                        let _ = udp.send_to(&beacon_bytes, mcast_target).await;
-                    }
-                    if self.config.enable_udp_broadcast_fallback {
-                        for target in broadcast_targets(self.config.discovery_port) {
-                            let _ = udp.send_to(&beacon_bytes, target).await;
+                    let beacon = DiscoveryBeacon {
+                        device: self.local_device(),
+                        transfer_port: self.transfer_port,
+                    };
+                    if let Ok(beacon_bytes) = serde_json::to_vec(&beacon) {
+                        if self.config.enable_udp_multicast {
+                            let mcast_target = SocketAddrV4::new(multicast_ip, self.config.discovery_port);
+                            let _ = udp.send_to(&beacon_bytes, mcast_target).await;
+                        }
+                        if self.config.enable_udp_broadcast_fallback {
+                            for target in broadcast_targets(self.config.discovery_port) {
+                                let _ = udp.send_to(&beacon_bytes, target).await;
+                            }
                         }
                     }
                 }
@@ -429,10 +470,11 @@ impl DiscoveryService {
                     if let Ok((len, src_addr)) = recv
                         && let Ok(parsed) = serde_json::from_slice::<DiscoveryBeacon>(&buf[..len])
                     {
+                        let local_now = self.local_device();
                         if src_addr.ip().is_loopback()
-                            || parsed.device.device_id == self.local_device.device_id
+                            || parsed.device.device_id == local_now.device_id
                             || (!parsed.device.fingerprint.is_empty()
-                                && parsed.device.fingerprint == self.local_device.fingerprint)
+                                && parsed.device.fingerprint == local_now.fingerprint)
                         {
                             continue;
                         }

@@ -109,7 +109,20 @@ pub async fn connect_tls_and_authenticate(
 ) -> Result<AuthenticatedSession<TlsStream<TcpStream>>, NetworkError> {
     let tcp = TcpStream::connect(addr).await?;
     tcp.set_nodelay(true)?;
+    connect_tls_and_authenticate_stream(tcp, local_device, identity).await
+}
 
+/// Performs a TLS client handshake and channel-bound mutual Ed25519
+/// authentication over any existing bidirectional byte stream (for example a
+/// relayed connection).
+pub async fn connect_tls_and_authenticate_stream<S>(
+    stream: S,
+    local_device: &DeviceInfo,
+    identity: &DeviceIdentity,
+) -> Result<AuthenticatedSession<TlsStream<S>>, NetworkError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let client_config = build_tls_client_config()?;
     let connector = TlsConnector::from(client_config);
     let server_name =
@@ -117,7 +130,7 @@ pub async fn connect_tls_and_authenticate(
 
     let mut tls_stream = TlsStream::Client(
         connector
-            .connect(server_name, tcp)
+            .connect(server_name, stream)
             .await
             .map_err(|e| NetworkError::Tls(e.to_string()))?,
     );
@@ -189,10 +202,24 @@ pub async fn accept_tls_and_authenticate(
     identity: &DeviceIdentity,
 ) -> Result<AuthenticatedSession<TlsStream<TcpStream>>, NetworkError> {
     tcp.set_nodelay(true)?;
+    accept_tls_and_authenticate_stream(tcp, tls_materials, local_device, identity).await
+}
+
+/// Performs a TLS server handshake and channel-bound mutual Ed25519
+/// authentication over any existing bidirectional byte stream.
+pub async fn accept_tls_and_authenticate_stream<S>(
+    stream: S,
+    tls_materials: &TlsServerMaterials,
+    local_device: &DeviceInfo,
+    identity: &DeviceIdentity,
+) -> Result<AuthenticatedSession<TlsStream<S>>, NetworkError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let acceptor = TlsAcceptor::from(tls_materials.server_config.clone());
     let mut tls_stream = TlsStream::Server(
         acceptor
-            .accept(tcp)
+            .accept(stream)
             .await
             .map_err(|e| NetworkError::Tls(e.to_string()))?,
     );
