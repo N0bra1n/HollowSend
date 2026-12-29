@@ -1,0 +1,21 @@
+[package]
+name = "hs-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hollowsend_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hs-core = { workspace = true }
+hs-discovery = { workspace = true }
+hs-protocol = { workspace = true }
+hs-transfer = { workspace = true }
+jni = "0.21"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+uuid = { workspace = true }

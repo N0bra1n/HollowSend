@@ -1,0 +1,33 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+**/build/
+/captures
+.externalNativeBuild
+.cxx
+.kotlin/
+local.properties
+
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock
+
+# Node / Desktop (Tauri)
+desktop/node_modules/
+desktop/dist/
+desktop/.vite/
+desktop/src-tauri/gen/
+
+# Local tooling and workspace instructions
+/.agents/
+/AGENTS.md
+/.idea/

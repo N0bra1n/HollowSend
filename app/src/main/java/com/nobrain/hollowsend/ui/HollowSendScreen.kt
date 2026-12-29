@@ -1,0 +1,653 @@
+package com.nobrain.hollowsend.ui
+
+import android.net.Uri
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun HollowSendScreen(
+    isNativeLoaded: Boolean,
+    listenPort: Int?,
+    sharedUris: List<Uri>,
+    peers: List<AndroidPeerUi>,
+    trustedPeers: List<AndroidTrustedPeerUi>,
+    transfers: List<AndroidTransferProgressUi>,
+    pendingPair: AndroidIncomingPairUi?,
+    pendingOffer: AndroidIncomingOfferUi?,
+    generatedInvite: AndroidRemoteInviteUi?,
+    statusMessage: String?,
+    onPickFiles: () -> Unit,
+    onAddManualPeer: (String) -> Unit,
+    onRemovePeer: (String) -> Unit,
+    onSendToPeer: (AndroidPeerUi) -> Unit,
+    onRespondPair: (Boolean) -> Unit,
+    onRespondOffer: (Boolean) -> Unit,
+    onGenerateInvite: () -> Unit,
+    onDismissInvite: () -> Unit,
+    onRevokeTrustedPeer: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    var inviteCode by rememberSaveable { mutableStateOf("") }
+    var manualAddress by rememberSaveable { mutableStateOf("") }
+
+    if (pendingPair != null) {
+        AlertDialog(
+            onDismissRequest = { onRespondPair(false) },
+            title = { Text("Connection Request") },
+            text = {
+                Text(
+                    "${pendingPair.peerName} (${pendingPair.platform}) at ${pendingPair.peerAddr} wants to connect.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(onClick = { onRespondPair(true) }) {
+                    Text("Accept")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onRespondPair(false) }) {
+                    Text("Decline")
+                }
+            }
+        )
+    }
+
+    if (pendingOffer != null) {
+        AlertDialog(
+            onDismissRequest = { onRespondOffer(false) },
+            title = { Text("Incoming Transfer from ${pendingOffer.peerName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "${pendingOffer.files.size} file(s) · ${formatBytes(pendingOffer.totalBytes)}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    pendingOffer.files.take(5).forEach { (name, size) ->
+                        Text(
+                            "$name (${formatBytes(size)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onRespondOffer(true) }) {
+                    Text("Accept")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onRespondOffer(false) }) {
+                    Text("Decline")
+                }
+            }
+        )
+    }
+
+    if (generatedInvite != null) {
+        @Suppress("DEPRECATION")
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = onDismissInvite,
+            title = { Text("Remote Invitation") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (generatedInvite.qrModules.isNotEmpty()) {
+                        QrCodeBox(
+                            modules = generatedInvite.qrModules,
+                            modifier = Modifier.size(168.dp)
+                        )
+                    }
+                    Text(
+                        text = generatedInvite.code,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = generatedInvite.link,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Scan this QR code or copy the link on the other device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = onDismissInvite) {
+                    Text("Done")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { clipboard.setText(AnnotatedString(generatedInvite.link)) }
+                ) {
+                    Icon(
+                        Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Copy Link")
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            ExpressivePillTopBar(
+                title = if (showSettings) "Settings" else "HollowSend",
+                subtitle = when {
+                    showSettings -> null
+                    !isNativeLoaded -> "Core offline"
+                    listenPort != null -> "LAN :$listenPort"
+                    else -> "Starting..."
+                },
+                showBack = showSettings,
+                onBackClick = { showSettings = false },
+                onInviteClick = onGenerateInvite,
+                onSettingsClick = { showSettings = !showSettings }
+            )
+        }
+    ) { innerPadding ->
+        if (!showSettings) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (statusMessage != null) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = statusMessage,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(14.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+
+                if (sharedUris.isNotEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${sharedUris.size} file(s) staged — tap Send on any device",
+                                modifier = Modifier.padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Devices,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text("Nearby Devices", style = MaterialTheme.typography.titleMedium)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            if (peers.isEmpty()) {
+                                Text(
+                                    text = if (isNativeLoaded) {
+                                        "Searching local network via mDNS and UDP..."
+                                    } else {
+                                        "LAN discovery requires libhollowsend_ffi.so (built with Android NDK)."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                peers.forEach { peer ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(peer.name, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                "${peer.platform} · ${peer.address}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Button(onClick = { onSendToPeer(peer) }) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.size(6.dp))
+                                                Text("Send")
+                                            }
+                                            IconButton(onClick = { onRemovePeer(peer.deviceId) }) {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Remove device"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = manualAddress,
+                                    onValueChange = { manualAddress = it },
+                                    label = { Text("Manual IP:port") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        onAddManualPeer(manualAddress)
+                                        manualAddress = ""
+                                    },
+                                    enabled = manualAddress.isNotBlank()
+                                ) {
+                                    Text("Add")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Remote Connection", style = MaterialTheme.typography.titleMedium)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = inviteCode,
+                                    onValueChange = { inviteCode = it },
+                                    label = { Text("Paste link, code, or address") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        onAddManualPeer(inviteCode)
+                                        inviteCode = ""
+                                    },
+                                    enabled = inviteCode.isNotBlank()
+                                ) {
+                                    Text("Connect")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Transfer Actions", style = MaterialTheme.typography.titleMedium)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = onPickFiles,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text("Select Files to Send")
+                            }
+                        }
+                    }
+                }
+
+                if (trustedPeers.isNotEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text("Trusted Devices", style = MaterialTheme.typography.titleMedium)
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                trustedPeers.forEach { tp ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(tp.name, style = MaterialTheme.typography.bodyLarge)
+                                            Text(
+                                                tp.fingerprint.take(16) + "...",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(onClick = { onRevokeTrustedPeer(tp.fingerprint) }) {
+                                            Text("Revoke")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (transfers.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Transfer Activity",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(transfers, key = { it.transferId }) { transfer ->
+                        val progress = if (transfer.totalBytes > 0) {
+                            (transfer.bytesTransferred.toFloat() / transfer.totalBytes.toFloat())
+                                .coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    "${transfer.direction}: ${transfer.peerName}",
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    "${transfer.state} · ${formatBytes(transfer.bytesPerSec)}/s",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("Core & Security", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Native FFI library loaded: $isNativeLoaded",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (listenPort != null) {
+                            Text(
+                                text = "Listening port: $listenPort",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpressivePillTopBar(
+    title: String,
+    subtitle: String?,
+    showBack: Boolean,
+    onBackClick: () -> Unit,
+    onInviteClick: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showBack) {
+            ExpressiveCircleButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBackClick
+            )
+        }
+
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .weight(1f)
+                .height(52.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        ExpressiveCircleButton(
+            icon = Icons.Rounded.QrCode2,
+            contentDescription = "Generate Invitation",
+            onClick = onInviteClick
+        )
+
+        ExpressiveCircleButton(
+            icon = Icons.Rounded.Settings,
+            contentDescription = "Settings",
+            selected = showBack,
+            onClick = onSettingsClick
+        )
+    }
+}
+
+@Composable
+fun ExpressiveCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        modifier = modifier.size(52.dp)
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription
+            )
+        }
+    }
+}
+
+@Composable
+private fun QrCodeBox(
+    modules: List<List<Boolean>>,
+    modifier: Modifier = Modifier
+) {
+    val sizeCount = modules.size
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White)
+            .padding(10.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (sizeCount == 0) return@Canvas
+            val cell = size.width / sizeCount
+            for (y in 0 until sizeCount) {
+                val row = modules[y]
+                for (x in row.indices) {
+                    if (row[x]) {
+                        drawRect(
+                            color = Color(0xFF111318),
+                            topLeft = Offset(x * cell, y * cell),
+                            size = Size(cell + 0.5f, cell + 0.5f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    if (bytes < 1024 * 1024) return "${bytes / 1024} KB"
+    return String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+}

@@ -1,0 +1,20 @@
+[package]
+name = "hs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hs-protocol = { workspace = true }
+hs-security = { workspace = true }
+hs-discovery = { workspace = true }
+hs-network = { workspace = true }
+hs-transfer = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+qrcode = { workspace = true }

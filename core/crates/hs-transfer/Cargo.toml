@@ -1,0 +1,16 @@
+[package]
+name = "hs-transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hs-protocol = { workspace = true }
+hs-security = { workspace = true }
+hs-network = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+blake3 = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

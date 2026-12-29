@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/crates/hs-protocol",
+    "core/crates/hs-security",
+    "core/crates/hs-discovery",
+    "core/crates/hs-network",
+    "core/crates/hs-transfer",
+    "core/crates/hs-core",
+    "core/crates/hs-ffi",
+    "desktop/src-tauri",
+    "server/signaling",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Async runtime & utilities
+tokio = { version = "1.44", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io-util", "rt"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Cryptography & TLS
+blake3 = "1.8"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "pkcs8"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = "0.26"
+rcgen = "0.13"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+hex = "0.4"
+
+# Networking & Discovery
+socket2 = { version = "0.5", features = ["all"] }
+if-addrs = "0.13"
+mdns-sd = "0.13"
+
+# Logging & Errors
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2.0"
+uuid = { version = "1.16", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+qrcode = { version = "0.14", default-features = false }
+
+# Internal workspace crates
+hs-protocol = { path = "core/crates/hs-protocol" }
+hs-security = { path = "core/crates/hs-security" }
+hs-discovery = { path = "core/crates/hs-discovery" }
+hs-network = { path = "core/crates/hs-network" }
+hs-transfer = { path = "core/crates/hs-transfer" }
+hs-core = { path = "core/crates/hs-core" }

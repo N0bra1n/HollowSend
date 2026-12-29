@@ -1,0 +1,18 @@
+[package]
+name = "hs-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hs-protocol = { workspace = true }
+hs-security = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+rand = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

@@ -1,0 +1,19 @@
+[package]
+name = "hs-signaling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Optional, self-hostable signaling rendezvous server for HollowSend (never stores files)"
+
+[dependencies]
+hs-protocol = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
