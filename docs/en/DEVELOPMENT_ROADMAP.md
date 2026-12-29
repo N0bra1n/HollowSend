@@ -1,9 +1,17 @@
 # HollowSend Development Roadmap
 
-- **Milestone 1 — Foundation (Completed)**: Monorepo, Rust workspace (`hs-protocol`, `hs-security`, `hs-discovery`, `hs-network`, `hs-transfer`, `hs-core`, `hs-ffi`), Android `:app`, Tauri 2 desktop scaffold, formatting/linting, bilingual docs.
-- **Milestone 2 — Rust Core (Completed)**: TLS 1.3 + channel-bound Ed25519 mutual authentication, mDNS + UDP multicast/broadcast discovery, bounded-memory streaming chunked transfers, `.hs-part` resume, BLAKE3 per-chunk and full-file verification, cancellation, and end-to-end integration tests.
-- **Milestone 3 — LAN MVP (Completed)**: Tauri 2 IPC commands and live event streaming, Desktop React UI with native file picker and incoming transfer confirmation, Android foreground service (`WifiManager.MulticastLock`), Share Sheet, and Material 3 Compose UI.
-- **Milestone 4 — Android Application (Completed — Kotlin/JNI)**: Full JNI bindings in `hs-ffi`, `HollowSendBridge`, bounded-memory `SafStaging`, `HollowSendViewModel`, foreground service, and Material 3 transfer/approval UI. *(Building `libhollowsend_ffi.so` for Android ABIs requires Android NDK / `cargo-ndk`.)*
-- **Milestone 5 — Desktop Application (Completed — Linux verified)**: System tray (`TrayIconBuilder`), window drag-and-drop file staging, native file dialogs, and desktop notifications (`tauri-plugin-notification`). *(Windows target not yet built locally on Linux.)*
-- **Milestone 6 — Remote Transfer (Completed — Direct & Self-Hosted Signaling)**: Optional self-hostable signaling server (`server/signaling` / `hs-signaling`), short-lived single-use connection codes, `hollowsend://` invitation links, and Desktop UI integration. *(ICE/STUN/TURN NAT traversal for restrictive NATs remains future work.)*
-- **Milestone 7 — Stabilization (Completed — Core & Linux)**: Cancellation, path-traversal rejection, and multi-megabyte streaming tests added; `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, Desktop Vite build, and Android `:app:assembleDebug` + `:app:testDebugUnitTest` verified.
+## Implemented in the current source tree
+
+- Shared Rust workspace with versioned protocol messages, path validation, Ed25519 device identities, channel-bound TLS authentication, peer discovery, TCP transport, and streaming/resumable transfers with BLAKE3 verification.
+- Android app with Compose UI, foreground service, storage integration, JNI bridge, and checked-in `arm64-v8a`/`x86_64` native libraries.
+- Tauri 2 desktop app with peer/pairing and transfer UI, file dialogs, tray integration, notifications, and invitation handling.
+- Optional signaling server with short-lived invitation registration/resolution and a raw TCP relay endpoint.
+
+## Remaining work and limits
+
+- Connect the desktop client's invitation flow to the server relay endpoint; it currently resolves an invitation to an address and attempts a direct connection.
+- Add robust NAT traversal (for example ICE/STUN/TURN) and verify behavior across networks that block direct peer connections.
+- Verify and document Windows desktop builds; Linux is the current desktop development target.
+- Continue hardening and testing platform-specific identity/trust storage, lifecycle behavior, and network error handling before treating the project as release-ready.
+
+The roadmap describes the checked-in implementation, not a release guarantee. See [Building](BUILDING.md) for the checks available in this repository.

@@ -1,23 +1,14 @@
 # HollowSend
 
-Open-source, privacy-focused, cross-platform peer-to-peer (P2P) file transfer application built around a shared Rust core, native Android client (Kotlin + Jetpack Compose), and Tauri 2 desktop client (React + TypeScript).
+HollowSend is a cross-platform peer-to-peer file-transfer application with a shared Rust core, an Android client (Kotlin + Jetpack Compose), and a Tauri 2 desktop client (React + TypeScript).
 
-> **Current Status:** Milestone 1 (Foundation) — Monorepo, Rust core workspace (`hs-protocol`, `hs-security`, `hs-discovery`, `hs-network`, `hs-transfer`, `hs-core`, `hs-ffi`), Android `:app` module, and Tauri 2 Desktop scaffold are initialized and building. Networking, discovery, and file transfer execution are scheduled for Milestones 2–6.
+## Project status
+
+The current source tree includes LAN peer discovery, authenticated TLS sessions, pairing approval, streaming and resumable file transfers with BLAKE3 integrity checks, Android JNI bindings, and a Linux-oriented desktop client. An optional self-hosted signaling server supports one-time invitations and has a raw TCP relay endpoint.
+
+The desktop invitation flow currently resolves a peer address and connects directly; it does not fall back to the signaling server's relay endpoint. Connections across restrictive NATs are therefore not guaranteed. Windows builds have not been verified in this project.
 
 ## Documentation
 
-- **English:**
-  - [Architecture](docs/en/ARCHITECTURE.md)
-  - [Security](docs/en/SECURITY.md)
-  - [Protocol](docs/en/PROTOCOL.md)
-  - [Building](docs/en/BUILDING.md)
-  - [Contributing](docs/en/CONTRIBUTING.md)
-  - [Development Roadmap](docs/en/DEVELOPMENT_ROADMAP.md)
-- **Українська:**
-  - [Головна (README)](docs/uk/README.md)
-  - [Архітектура](docs/uk/ARCHITECTURE.md)
-  - [Безпека](docs/uk/SECURITY.md)
-  - [Протокол](docs/uk/PROTOCOL.md)
-  - [Збірка](docs/uk/BUILDING.md)
-  - [Участь у розробці](docs/uk/CONTRIBUTING.md)
-  - [Дорожня карта розробки](docs/uk/DEVELOPMENT_ROADMAP.md)
+- **English:** [Architecture](docs/en/ARCHITECTURE.md) · [Security](docs/en/SECURITY.md) · [Protocol](docs/en/PROTOCOL.md) · [Building](docs/en/BUILDING.md) · [Contributing](docs/en/CONTRIBUTING.md) · [Roadmap](docs/en/DEVELOPMENT_ROADMAP.md)
+- **Українська:** [Головна](docs/uk/README.md) · [Архітектура](docs/uk/ARCHITECTURE.md) · [Безпека](docs/uk/SECURITY.md) · [Протокол](docs/uk/PROTOCOL.md) · [Збірка](docs/uk/BUILDING.md) · [Участь у розробці](docs/uk/CONTRIBUTING.md) · [Дорожня карта](docs/uk/DEVELOPMENT_ROADMAP.md)

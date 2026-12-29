@@ -1,18 +1,19 @@
 # HollowSend Protocol
 
-## Wire Framing
+## Peer session framing
 
-Control frames use a 4-byte big-endian unsigned length prefix followed by a UTF-8 JSON-encoded `ControlMessage` (bounded by `MAX_CONTROL_FRAME_BYTES = 1 MiB` in `hs-protocol` and enforced in `hs-network::read_control_frame`).
+Control messages are JSON encoded and sent after a four-byte unsigned big-endian length prefix. The control payload limit is `MAX_CONTROL_FRAME_BYTES` (1 MiB). File data is sent as bounded raw chunks after its control header; `MAX_CHUNK_BYTES` is 4 MiB and the default chunk size is 256 KiB. Peer control and file data travel inside the authenticated TLS session.
 
-## Control Messages (`PROTOCOL_VERSION = 1`)
+The current protocol version is `PROTOCOL_VERSION = 1`. Control messages include:
 
-- `Hello`: Exchanges `DeviceInfo` and a 32-byte nonce.
-- `TransferOffer`: Proposes a transfer with `transfer_id`, validated `FileEntry` list, and `total_bytes`.
-- `TransferAccept` / `TransferDecline`: Explicit receiver decision with optional `resume_offsets`.
-- `ChunkHeader` / `ChunkAck`: Streaming chunk metadata with per-chunk BLAKE3 digest and acknowledgement offset.
-- `FileComplete` / `TransferComplete`: Final per-file BLAKE3 verification and transfer completion.
-- `TransferCancel` / `Error`: Cancellation and typed protocol errors.
+- `Hello`, `HelloAck`, and `HelloConfirm` for device metadata and channel-bound Ed25519 identity authentication.
+- `PairRequest`, `PairAccept`, and `PairDecline` for explicit device pairing.
+- `TransferOffer`, `TransferAccept`, and `TransferDecline` for receiver-approved transfers and resume offsets.
+- `ChunkHeader` and `ChunkAck` for bounded streaming and per-chunk BLAKE3 verification.
+- `FileComplete`, `TransferComplete`, `TransferCancel`, and `Error` for final integrity checks and transfer lifecycle.
 
-## Current Implementation Status
+Unsafe relative paths in peer-supplied file entries are rejected before files are written.
 
-Frame serialization, path validation, and bounded frame read/write over async streams are implemented and unit-tested. Live TCP/TLS session orchestration is scheduled for Milestone 2.
+## Optional signaling service
+
+The signaling service uses a separate four-byte length-prefixed JSON protocol with a 64 KiB frame limit. By default it listens on `0.0.0.0:48730`; `HOLLOWSEND_SIGNAL_BIND` changes the bind address. It supports registering and resolving short-lived, single-use invitations and has a raw TCP relay operation. Signaling is not TLS-protected. The current desktop client resolves invitation codes to a reachable address and connects directly; it does not use the relay operation as a fallback.

@@ -1,22 +1,23 @@
 # HollowSend Architecture
 
-## Core-First Design
+## Core-first design
 
-HollowSend separates platform-independent networking, cryptography, discovery, and transfer state from platform UI layers:
+The Rust workspace owns protocol, identity/authentication, discovery, transport, and transfer behavior. Platform code handles UI, OS integration, storage locations, and lifecycle:
 
-- **`core/crates/hs-protocol`**: Versioned wire control messages, device metadata, file entries, and strict relative path validation.
-- **`core/crates/hs-security`**: Ed25519 device identity, BLAKE3 fingerprints, trust store abstractions, short-lived invite tokens, and streaming BLAKE3 hashing.
-- **`core/crates/hs-discovery`**: Discovery models and configuration (mDNS/DNS-SD, UDP multicast/broadcast fallback, manual IP:port, remembered peers).
-- **`core/crates/hs-network`**: Bounded length-prefixed frame I/O and transport error types (TLS + TCP transport planned in Milestone 2).
-- **`core/crates/hs-transfer`**: Transfer state machine, chunk/backpressure configuration, and progress reporting.
-- **`core/crates/hs-core`**: `HollowSendNode` facade used by both Desktop and Android FFI.
-- **`core/crates/hs-ffi`**: C-ABI FFI bridge for Android (and future iOS/macOS).
+- **`hs-protocol`**: Versioned control messages, device/file metadata, frame limits, and validation of peer-provided relative paths.
+- **`hs-security`**: Ed25519 device identities, BLAKE3 fingerprints, channel-bound TLS authentication, trust stores, expiring invitations, and streaming hashing.
+- **`hs-discovery`**: mDNS/DNS-SD, UDP multicast/broadcast fallback, and manual peer registration.
+- **`hs-network`**: Bounded length-prefixed control frames, chunk I/O, and authenticated TLS sessions over TCP.
+- **`hs-transfer`**: Streaming transfers, receiver approval, progress, cancellation, resume offsets, and integrity checks.
+- **`hs-core`**: `HollowSendNode`, the shared runtime used by the clients.
+- **`hs-ffi`**: C ABI and Android JNI bridge.
 
-## Platform Layers
+## Platform clients and services
 
-- **Android (`:app`)**: Kotlin, Jetpack Compose (Material 3), Storage Access Framework, foreground service, and thin FFI bindings to `hs-ffi`.
-- **Desktop (`desktop/`)**: Tauri 2 Rust backend (`desktop/src-tauri`) + React/TypeScript frontend (`desktop/src`).
+- **Android (`app/`)**: Kotlin and Jetpack Compose UI, Storage Access Framework integration, foreground service, and JNI calls into the Rust core. Prebuilt native libraries are checked in for `arm64-v8a` and `x86_64`.
+- **Desktop (`desktop/`)**: Tauri 2 Rust backend and React/TypeScript UI. The backend exposes pairing, transfer, trust-management, and invitation commands.
+- **Signaling server (`server/signaling/`)**: Optional self-hosted TCP service for short-lived invitation registration/resolution. It also has a raw TCP relay endpoint; the current desktop invitation flow does not use that endpoint as a fallback.
 
-## Current Implementation Status
+## Current limitations
 
-Milestone 1 (Foundation) is implemented: all crates, the Android `:app` module, and the Tauri 2 desktop app compile and pass their initial unit tests. Active discovery, TLS transport, and file streaming are implemented in Milestones 2–6.
+Direct LAN or reachable-address connections are implemented. The signaling invite flow returns a peer address and then attempts a direct connection; it does not provide ICE/STUN/TURN traversal, and relay integration into the clients remains unfinished. Linux is the primary desktop target in the current project; Windows has not been verified here.

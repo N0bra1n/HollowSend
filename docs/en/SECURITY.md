@@ -1,18 +1,21 @@
 # HollowSend Security
 
-## Security Principles
+## Implemented protections
 
-- **End-to-end encryption & authentication (planned Milestone 2)**: All transfers will run over mutually authenticated encrypted channels; unknown devices require explicit receiver confirmation.
-- **Path traversal protection (implemented in `hs-protocol`)**: `validate_relative_path` rejects absolute paths, `..`, `.`, empty segments, backslashes, Windows drive prefixes, and null bytes.
-- **Streaming integrity verification (implemented in `hs-security`)**: `StreamingHasher` computes BLAKE3 digests incrementally without loading entire files into RAM.
-- **Short-lived invitations (implemented in `hs-security`)**: `InviteToken` uses OS CSPRNG bytes, expiration timestamps, and single-use consumption flags.
+- Peer sessions use TLS over TCP. After the TLS handshake, each peer proves possession of its Ed25519 device key with a signature bound to the session certificate. The peer fingerprint is the BLAKE3 digest of its public key.
+- Pairing requests and incoming file transfers require receiver approval. A successfully paired peer is recorded in the configured trust store.
+- `hs-protocol` rejects unsafe relative paths, including absolute paths and traversal segments.
+- Transfers stream bounded chunks and verify BLAKE3 digests; cancellation and resume offsets are supported.
+- Invitation tokens expire and are single-use.
 
-## Encrypted Content vs. Network Metadata
+## Important storage and signaling limitations
 
-- **Encrypted content**: File payloads, file names, and transfer control messages inside an established session are encrypted end-to-end.
-- **Network metadata**: Peer IP addresses, ports, packet timing, and LAN discovery announcements (mDNS / UDP) are visible to the local network or network intermediaries. HollowSend does **not** claim anonymity against network observers.
+- Device identity private keys are serialized as hex in the configured identity file; the application does not encrypt that file. Protect the device account and its application data directory.
+- The file-backed trust store is JSON and is not encrypted by the application. Android stores these files under app-associated storage; the desktop uses its application configuration directory.
+- Signaling requests use plain TCP, not TLS. The signaling service can see invitation codes, device metadata, and reachable addresses. Do not send sensitive signaling traffic over an untrusted network without adding a protected transport.
+- The server's relay endpoint forwards raw TCP bytes and does not enforce that they are encrypted. The current desktop invitation flow does not use this relay endpoint. If relay support is integrated, clients must establish and authenticate the encrypted peer session through it.
+- The invitation resolver currently returns an address for direct connection. There is no ICE/STUN/TURN traversal, and remote connections may fail behind restrictive NATs or firewalls.
 
-## Known Limitations (Milestone 1)
+## Network visibility
 
-- TLS transport and session handshake are not yet wired into `hs-network` (scheduled for Milestone 2).
-- `InMemoryTrustStore` is currently in-memory only; persistent secure storage will be added in Milestone 2/4/5.
+Even when the peer session is encrypted, IP addresses, ports, connection timing, and LAN discovery announcements can be visible to local networks or network intermediaries. HollowSend does not provide network anonymity.
