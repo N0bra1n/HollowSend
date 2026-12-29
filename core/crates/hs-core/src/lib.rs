@@ -98,6 +98,7 @@ pub struct RemoteInvite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteTarget {
     Direct(SocketAddr),
+    DirectCandidates(Vec<SocketAddr>),
     InviteCode(String),
 }
 
@@ -211,27 +212,25 @@ impl HollowSendNode {
 
     /// Returns the active short-lived remote connection code, `hollowsend://` link,
     /// and QR matrix, reusing the existing invite while it is still valid and
-    /// matching `reachable_addr`.
-    pub fn generate_remote_invite(&self, reachable_addr: Option<SocketAddr>) -> RemoteInvite {
+    /// matching the advertised address list.
+    pub fn generate_remote_invite(&self, reachable_addrs: &[SocketAddr]) -> RemoteInvite {
         let now = chrono::Utc::now();
+        let link_for = |code: &str| {
+            let mut link = format!("hollowsend://connect?code={code}");
+            for addr in reachable_addrs {
+                link.push_str(&format!("&addr={addr}"));
+            }
+            link
+        };
         if let Ok(guard) = self.active_invite.lock()
             && let Some((token, invite)) = guard.as_ref()
             && token.is_valid(now)
+            && invite.link == link_for(&token.code)
         {
-            let expected_suffix = reachable_addr.map(|a| format!("&addr={a}"));
-            let addr_matches = match &expected_suffix {
-                Some(suffix) => invite.link.ends_with(suffix),
-                None => !invite.link.contains("&addr="),
-            };
-            if addr_matches {
-                return invite.clone();
-            }
+            return invite.clone();
         }
         let token = InviteToken::generate(hs_security::chrono_minutes(10));
-        let link = match reachable_addr {
-            Some(addr) => format!("hollowsend://connect?code={}&addr={addr}", token.code),
-            None => format!("hollowsend://connect?code={}", token.code),
-        };
+        let link = link_for(&token.code);
         let qr_modules = generate_qr_matrix(&link);
         let invite = RemoteInvite {
             code: token.code.clone(),
@@ -261,18 +260,27 @@ impl HollowSendNode {
         }
         if let Some(query) = trimmed.strip_prefix("hollowsend://connect?") {
             let mut code = None;
-            let mut addr = None;
+            let mut addrs = Vec::new();
             for pair in query.split('&') {
                 if let Some((k, v)) = pair.split_once('=') {
                     match k {
                         "code" => code = Some(v.to_string()),
-                        "addr" => addr = v.parse::<SocketAddr>().ok(),
+                        "addr" => {
+                            if let Ok(addr) = v.parse::<SocketAddr>()
+                                && !addrs.contains(&addr)
+                            {
+                                addrs.push(addr);
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
-            if let Some(direct) = addr {
-                return Ok(RemoteTarget::Direct(direct));
+            if addrs.len() == 1 {
+                return Ok(RemoteTarget::Direct(addrs[0]));
+            }
+            if addrs.len() > 1 {
+                return Ok(RemoteTarget::DirectCandidates(addrs));
             }
             if let Some(c) = code {
                 return Ok(RemoteTarget::InviteCode(c));
@@ -312,59 +320,90 @@ impl HollowSendNode {
     /// Sends a connection/pairing request to `peer_addr`. Both devices add each other
     /// to their device lists upon acceptance.
     pub async fn request_pair(&self, peer_addr: SocketAddr) -> Result<DiscoveredPeer, CoreError> {
-        let mut session = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            connect_tls_and_authenticate(peer_addr, &self.local_device_info(), &self.identity),
-        )
-        .await
-        .map_err(|_| {
-            CoreError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("Connection to {peer_addr} timed out (check firewall or router isolation)"),
-            ))
-        })??;
+        self.request_pair_candidates(&[peer_addr]).await
+    }
 
-        if session.peer_device.device_id == self.identity.device_id
-            || session.peer_device.fingerprint == self.identity.fingerprint()
-        {
-            return Err(CoreError::CannotConnectToSelf);
+    /// Tries advertised connection addresses in order, then pairs over the first reachable one.
+    pub async fn request_pair_candidates(
+        &self,
+        peer_addrs: &[SocketAddr],
+    ) -> Result<DiscoveredPeer, CoreError> {
+        if peer_addrs.is_empty() {
+            return Err(CoreError::InvalidRemoteTarget(
+                "invitation contains no usable addresses".to_string(),
+            ));
         }
 
-        let my_port = self
-            .actual_listen_port
-            .lock()
-            .map(|g| *g)
-            .unwrap_or(self.config.listen_port);
+        let mut failures = Vec::with_capacity(peer_addrs.len());
+        for peer_addr in peer_addrs {
+            let timeout_secs = if peer_addrs.len() == 1 { 10 } else { 3 };
+            let mut session = match tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                connect_tls_and_authenticate(*peer_addr, &self.local_device_info(), &self.identity),
+            )
+            .await
+            {
+                Ok(Ok(session)) => session,
+                Ok(Err(error)) => {
+                    failures.push(format!("{peer_addr}: {error}"));
+                    continue;
+                }
+                Err(_) => {
+                    failures.push(format!("{peer_addr}: connection timed out"));
+                    continue;
+                }
+            };
 
-        write_control_frame(
-            &mut session.stream,
-            &ControlMessage::PairRequest {
-                device: self.local_device_info(),
-                listen_port: my_port,
-            },
-        )
-        .await?;
-
-        match read_control_frame(&mut session.stream).await? {
-            ControlMessage::PairAccept {
-                device,
-                listen_port,
-            } => {
-                self.trust_peer(&device);
-                let resolved_addr = SocketAddr::new(peer_addr.ip(), listen_port);
-                let peer = DiscoveredPeer {
-                    device,
-                    addresses: vec![resolved_addr],
-                    source: DiscoverySource::Manual,
-                    last_seen: hs_discovery::utc_now(),
-                    is_trusted: true,
-                };
-                let _ = self.events.send(CoreEvent::PeerDiscovered(peer.clone()));
-                Ok(peer)
+            if session.peer_device.device_id == self.identity.device_id
+                || session.peer_device.fingerprint == self.identity.fingerprint()
+            {
+                return Err(CoreError::CannotConnectToSelf);
             }
-            ControlMessage::PairDecline { .. } => Err(CoreError::PairDeclined),
-            _ => Err(CoreError::Transfer(TransferError::UnexpectedMessage)),
+
+            let my_port = self
+                .actual_listen_port
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(self.config.listen_port);
+
+            write_control_frame(
+                &mut session.stream,
+                &ControlMessage::PairRequest {
+                    device: self.local_device_info(),
+                    listen_port: my_port,
+                },
+            )
+            .await?;
+
+            return match read_control_frame(&mut session.stream).await? {
+                ControlMessage::PairAccept {
+                    device,
+                    listen_port,
+                } => {
+                    self.trust_peer(&device);
+                    let resolved_addr = SocketAddr::new(peer_addr.ip(), listen_port);
+                    let peer = DiscoveredPeer {
+                        device,
+                        addresses: vec![resolved_addr],
+                        source: DiscoverySource::Manual,
+                        last_seen: hs_discovery::utc_now(),
+                        is_trusted: true,
+                    };
+                    let _ = self.events.send(CoreEvent::PeerDiscovered(peer.clone()));
+                    Ok(peer)
+                }
+                ControlMessage::PairDecline { .. } => Err(CoreError::PairDeclined),
+                _ => Err(CoreError::Transfer(TransferError::UnexpectedMessage)),
+            };
         }
+
+        Err(CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            format!(
+                "Could not reach the other device directly ({}). HollowSend currently requires both devices to be reachable on the same local network.",
+                failures.join("; ")
+            ),
+        )))
     }
 
     /// Starts the TLS transfer listener and LAN discovery tasks, returning the bound
@@ -630,8 +669,25 @@ mod tests {
         assert_eq!(info.fingerprint.len(), 64);
     }
 
+    #[test]
+    fn invite_link_preserves_all_connection_addresses() {
+        let node = HollowSendNode::new(HollowSendConfig::default());
+        let addrs = [
+            "192.168.1.20:48722".parse().unwrap(),
+            "10.0.0.20:48722".parse().unwrap(),
+        ];
+        let invite = node.generate_remote_invite(&addrs);
+
+        assert!(invite.link.contains("&addr=192.168.1.20:48722"));
+        assert!(invite.link.contains("&addr=10.0.0.20:48722"));
+        assert_eq!(
+            HollowSendNode::parse_remote_target(&invite.link).unwrap(),
+            RemoteTarget::DirectCandidates(addrs.to_vec())
+        );
+    }
+
     #[tokio::test]
-    async fn end_to_end_tls_transfer_between_two_nodes() {
+    async fn end_to_end_tls_transfer_between_two_nodes_in_both_directions() {
         let root = std::env::temp_dir().join(format!("hs-node-e2e-{}", Uuid::new_v4()));
         let src_dir = root.join("src");
         let dst_dir = root.join("dst");
@@ -672,6 +728,7 @@ mod tests {
         });
 
         let cancel = CancellationToken::new();
+        let sender_addr = sender.start(cancel.clone()).await.unwrap();
         let recv_addr = receiver.start(cancel.clone()).await.unwrap();
         let connect_addr: SocketAddr = format!("127.0.0.1:{}", recv_addr.port()).parse().unwrap();
 
@@ -679,16 +736,27 @@ mod tests {
         let recv_clone = Arc::clone(&receiver);
         tokio::spawn(async move {
             while let Ok(evt) = recv_events.recv().await {
-                if let CoreEvent::IncomingTransferRequest { transfer_id, .. } = evt {
-                    recv_clone.respond_to_transfer(transfer_id, true);
-                    break;
+                match evt {
+                    CoreEvent::IncomingPairRequest { request_id, .. } => {
+                        recv_clone.respond_to_pair(request_id, true);
+                    }
+                    CoreEvent::IncomingTransferRequest { transfer_id, .. } => {
+                        recv_clone.respond_to_transfer(transfer_id, true);
+                        break;
+                    }
+                    _ => {}
                 }
             }
         });
 
+        let unreachable_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let paired = sender
+            .request_pair_candidates(&[unreachable_addr, connect_addr])
+            .await
+            .unwrap();
         let tid = sender
             .send_files(
-                connect_addr,
+                paired.addresses[0],
                 "Receiver",
                 &[OutgoingFile {
                     relative_path: "hello.txt".to_string(),
@@ -703,6 +771,38 @@ mod tests {
         // Give the receiver task a brief moment to finish writing & renaming
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(fs::read(dst_dir.join("hello.txt")).await.unwrap(), payload);
+
+        let mut sender_events = sender.subscribe();
+        let sender_clone = Arc::clone(&sender);
+        tokio::spawn(async move {
+            while let Ok(evt) = sender_events.recv().await {
+                if let CoreEvent::IncomingTransferRequest { transfer_id, .. } = evt {
+                    sender_clone.respond_to_transfer(transfer_id, true);
+                    break;
+                }
+            }
+        });
+
+        let reverse_file = dst_dir.join("reply.txt");
+        let reverse_payload = b"Reply from the other peer".to_vec();
+        fs::write(&reverse_file, &reverse_payload).await.unwrap();
+        receiver
+            .send_files(
+                sender_addr,
+                "Sender",
+                &[OutgoingFile {
+                    relative_path: "reply.txt".to_string(),
+                    source_path: reverse_file,
+                }],
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            fs::read(src_dir.join("reply.txt")).await.unwrap(),
+            reverse_payload
+        );
 
         cancel.cancel();
         let _ = fs::remove_dir_all(&root).await;
@@ -753,7 +853,11 @@ mod tests {
             }
         });
 
-        let paired = host_a.request_pair(connect_addr).await.unwrap();
+        let unreachable_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let paired = host_a
+            .request_pair_candidates(&[unreachable_addr, connect_addr])
+            .await
+            .unwrap();
         assert_eq!(paired.device.name, "Desktop-B");
         assert!(paired.is_trusted);
         assert_eq!(host_a.list_trusted_peers().len(), 1);

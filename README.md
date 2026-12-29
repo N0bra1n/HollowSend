@@ -16,12 +16,13 @@
 
 HollowSend is under active development. The repository currently includes an Android app, a Tauri 2 desktop app, shared Rust networking/transfer crates, and an optional self-hosted signaling server.
 
-The desktop invitation flow resolves a peer address and connects directly. It does not yet fall back to the signaling server's relay endpoint, so connections across restrictive NATs are not guaranteed. Windows builds have not been verified in this project.
+QR/link invitations now include all available local IPv4 addresses, and clients try them in sequence, which helps when a device has multiple network interfaces. Connections are still direct: the signaling server relay is not integrated, so restrictive NATs are unsupported. Android short-code resolution is not implemented yet, and Windows builds have not been verified in this project.
 
 ## Features
 
 - **Peer discovery:** LAN discovery using mDNS/DNS-SD and UDP multicast/broadcast, with manual address entry.
 - **Authenticated pairing:** TLS sessions with channel-bound Ed25519 device authentication and explicit pairing approval.
+- **LAN invitations:** QR codes and links include multiple local address candidates for sequential connection attempts.
 - **Streaming transfers:** Bounded chunks, progress events, cancellation, resume offsets, and BLAKE3 integrity verification.
 - **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, and JNI bindings to the Rust core.
 - **Desktop app:** Tauri 2 backend with a React/TypeScript UI, native file dialogs, tray integration, and notifications.

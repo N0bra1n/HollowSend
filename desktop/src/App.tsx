@@ -339,7 +339,7 @@ export default function App() {
                 {generatedInvite.link}
               </code>
               <span className="muted" style={{ fontSize: "0.8rem", textAlign: "center" }}>
-                Scan from your phone or copy the link on the other device.
+                Share this with the other device. When it connects, approve the pairing request here.
               </span>
             </div>
             <div className="row" style={{ justifyContent: "flex-end" }}>

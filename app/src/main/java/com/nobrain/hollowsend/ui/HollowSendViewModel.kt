@@ -135,29 +135,13 @@ class HollowSendViewModel : ViewModel() {
                 val obj = JSONObject(parsed)
                 when (obj.optString("type")) {
                     "direct" -> {
-                        val addr = obj.getString("address")
-                        if (!isCoreRunning) {
-                            pendingAutoConnectTarget = addr
-                            statusMessage = "Starting core, will connect to $addr..."
-                            return
-                        }
-                        scope.launch {
-                            statusMessage = "Sending connection request to $addr..."
-                            val respRaw = withContext(Dispatchers.IO) {
-                                HollowSendBridge.nativeRequestPairJson(addr)
-                            }
-                            if (respRaw != null) {
-                                val resp = JSONObject(respRaw)
-                                if (resp.optBoolean("ok")) {
-                                    statusMessage = null
-                                    refreshTrustedPeers()
-                                } else {
-                                    statusMessage = resp.optString("error", "Connection declined")
-                                }
-                            } else {
-                                statusMessage = "Failed to send connection request"
-                            }
-                        }
+                        connectToAddresses(listOf(obj.getString("address")), trimmed)
+                        return
+                    }
+                    "direct_candidates" -> {
+                        val addresses = obj.getJSONArray("addresses")
+                        val candidates = List(addresses.length()) { addresses.getString(it) }
+                        connectToAddresses(candidates, trimmed)
                         return
                     }
                     "invite_code" -> {
@@ -180,6 +164,38 @@ class HollowSendViewModel : ViewModel() {
                 source = "manual"
             )
         )
+    }
+
+    private fun connectToAddresses(addresses: List<String>, pendingTarget: String) {
+        if (addresses.isEmpty()) {
+            statusMessage = "The invitation does not contain a usable network address"
+            return
+        }
+        if (!isCoreRunning) {
+            pendingAutoConnectTarget = pendingTarget
+            statusMessage = "Starting HollowSend core before connecting..."
+            return
+        }
+        scope.launch {
+            statusMessage = "Trying ${addresses.size} connection address(es)..."
+            val addressesJson = JSONArray().apply {
+                addresses.forEach { put(it) }
+            }
+            val respRaw = withContext(Dispatchers.IO) {
+                HollowSendBridge.nativeRequestPairCandidatesJson(addressesJson.toString())
+            }
+            if (respRaw != null) {
+                val resp = JSONObject(respRaw)
+                if (resp.optBoolean("ok")) {
+                    statusMessage = null
+                    refreshTrustedPeers()
+                } else {
+                    statusMessage = resp.optString("error", "Connection declined")
+                }
+            } else {
+                statusMessage = "Failed to send connection request"
+            }
+        }
     }
 
     fun removePeer(deviceId: String) {

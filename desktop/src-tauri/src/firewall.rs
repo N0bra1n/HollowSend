@@ -1,13 +1,9 @@
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(target_os = "linux")]
 use tracing::{info, warn};
 
-static PORTS_OPENED_BY_APP: AtomicBool = AtomicBool::new(false);
-
-/// Opens HollowSend's LAN ports (`48721/udp`, `48722/tcp`, and `mdns`) in `firewalld`
-/// for the lifetime of this process if `firewalld` is active and they are not already open.
+/// Adds HollowSend's LAN rules to `firewalld` once, if it is active and the rules are missing.
 pub fn open_session_ports() {
     #[cfg(target_os = "linux")]
     {
@@ -19,32 +15,29 @@ pub fn open_session_ports() {
                 return;
             }
 
-            let udp_open = Command::new("firewall-cmd")
-                .args(["--query-port=48721/udp"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            let tcp_open = Command::new("firewall-cmd")
-                .args(["--query-port=48722/tcp"])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-
-            if udp_open && tcp_open {
+            let udp_open = firewalld_rule_exists("--query-port=48721/udp");
+            let tcp_open = firewalld_rule_exists("--query-port=48722/tcp");
+            let mdns_open = firewalld_rule_exists("--query-service=mdns");
+            if udp_open && tcp_open && mdns_open {
                 return;
             }
 
-            match Command::new("pkexec")
-                .args([
-                    "sh",
-                    "-c",
-                    "firewall-cmd --add-port=48721/udp --add-port=48722/tcp && firewall-cmd --add-service=mdns",
-                ])
-                .status()
-            {
+            let mut commands = Vec::new();
+            if !udp_open {
+                commands.push("firewall-cmd --permanent --add-port=48721/udp");
+            }
+            if !tcp_open {
+                commands.push("firewall-cmd --permanent --add-port=48722/tcp");
+            }
+            if !mdns_open {
+                commands.push("firewall-cmd --permanent --add-service=mdns");
+            }
+            commands.push("firewall-cmd --reload");
+            let script = commands.join(" && ");
+
+            match Command::new("pkexec").args(["sh", "-c", &script]).status() {
                 Ok(status) if status.success() => {
-                    PORTS_OPENED_BY_APP.store(true, Ordering::SeqCst);
-                    info!("Opened temporary firewalld ports for HollowSend session");
+                    info!("Added permanent firewalld rules for HollowSend");
                 }
                 Ok(status) => {
                     warn!("firewall-cmd exited with {status}; LAN discovery may be blocked");
@@ -57,30 +50,11 @@ pub fn open_session_ports() {
     }
 }
 
-/// Closes the temporary `firewalld` ports opened by [`open_session_ports`] on app exit.
-pub fn close_session_ports() {
-    #[cfg(target_os = "linux")]
-    {
-        if !PORTS_OPENED_BY_APP.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        match Command::new("pkexec")
-            .args([
-                "firewall-cmd",
-                "--remove-port=48721/udp",
-                "--remove-port=48722/tcp",
-            ])
-            .status()
-        {
-            Ok(status) if status.success() => {
-                info!("Closed temporary HollowSend firewalld ports");
-            }
-            Ok(status) => {
-                warn!("Failed to close temporary firewalld ports (exit {status})");
-            }
-            Err(e) => {
-                warn!("Failed to run firewall-cmd on exit: {e}");
-            }
-        }
-    }
+#[cfg(target_os = "linux")]
+fn firewalld_rule_exists(query: &str) -> bool {
+    Command::new("firewall-cmd")
+        .args(["--permanent", query])
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
 }

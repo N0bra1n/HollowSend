@@ -14,7 +14,7 @@ use hs_transfer::OutgoingFile;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -61,8 +61,9 @@ async fn add_manual_peer(
     address: String,
     _name: Option<String>,
 ) -> Result<DiscoveredPeer, String> {
-    let addr = match HollowSendNode::parse_remote_target(&address).map_err(|e| e.to_string())? {
-        RemoteTarget::Direct(a) => a,
+    let addrs = match HollowSendNode::parse_remote_target(&address).map_err(|e| e.to_string())? {
+        RemoteTarget::Direct(addr) => vec![addr],
+        RemoteTarget::DirectCandidates(addrs) => addrs,
         RemoteTarget::InviteCode(_) => {
             return Err(
                 "Enter a valid IP or IP:port (e.g. 192.168.31.10 or 192.168.31.10:48722)"
@@ -71,7 +72,10 @@ async fn add_manual_peer(
         }
     };
     let node = Arc::clone(&state.node);
-    let peer = node.request_pair(addr).await.map_err(|e| e.to_string())?;
+    let peer = node
+        .request_pair_candidates(&addrs)
+        .await
+        .map_err(|e| e.to_string())?;
     if let Ok(mut guard) = state.peers.lock() {
         guard.insert(peer.device.device_id, peer.clone());
     }
@@ -218,9 +222,11 @@ async fn generate_remote_invite(
         .ok()
         .and_then(|g| *g)
         .unwrap_or(48722);
-    let ip = hs_discovery::primary_lan_ipv4().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
-    let local_addr = SocketAddr::new(std::net::IpAddr::V4(ip), port);
-    let invite = state.node.generate_remote_invite(Some(local_addr));
+    let local_addrs: Vec<SocketAddr> = hs_discovery::all_lan_ipv4s()
+        .into_iter()
+        .map(|ip| SocketAddr::new(std::net::IpAddr::V4(ip), port))
+        .collect();
+    let invite = state.node.generate_remote_invite(&local_addrs);
 
     if let Some(sig_raw) = signaling_addr
         && !sig_raw.trim().is_empty()
@@ -234,7 +240,7 @@ async fn generate_remote_invite(
             &SignalRequest::RegisterInvite {
                 code: invite.code.clone(),
                 device: state.node.local_device_info(),
-                reachable_addrs: vec![local_addr],
+                reachable_addrs: local_addrs,
                 ttl_secs: 600,
             },
         )
@@ -256,7 +262,14 @@ async fn connect_remote_target(
     let target = HollowSendNode::parse_remote_target(&input).map_err(|e| e.to_string())?;
     let node = Arc::clone(&state.node);
     let peer = match target {
-        RemoteTarget::Direct(addr) => node.request_pair(addr).await.map_err(|e| e.to_string())?,
+        RemoteTarget::Direct(addr) => node
+            .request_pair_candidates(&[addr])
+            .await
+            .map_err(|e| e.to_string())?,
+        RemoteTarget::DirectCandidates(addrs) => node
+            .request_pair_candidates(&addrs)
+            .await
+            .map_err(|e| e.to_string())?,
         RemoteTarget::InviteCode(code) => {
             let sig_raw = signaling_addr
                 .filter(|s| !s.trim().is_empty())
@@ -275,11 +288,12 @@ async fn connect_remote_target(
                 SignalResponse::Resolved {
                     reachable_addrs, ..
                 } => {
-                    let addr = reachable_addrs
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| "Peer has no reachable address".to_string())?;
-                    node.request_pair(addr).await.map_err(|e| e.to_string())?
+                    if reachable_addrs.is_empty() {
+                        return Err("Peer has no reachable address".to_string());
+                    }
+                    node.request_pair_candidates(&reachable_addrs)
+                        .await
+                        .map_err(|e| e.to_string())?
                 }
                 SignalResponse::NotFound => return Err("Connection code not found".to_string()),
                 SignalResponse::Expired => return Err("Connection code expired".to_string()),
@@ -543,9 +557,5 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building HollowSend Desktop");
 
-    app.run(|_app_handle, event| {
-        if let RunEvent::Exit = event {
-            firewall::close_session_ports();
-        }
-    });
+    app.run(|_app_handle, _event| {});
 }

@@ -309,10 +309,13 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeG
         .ok()
         .and_then(|guard| {
             guard.as_ref().map(|st| {
-                let reachable = hs_discovery::primary_lan_ipv4().map(|ip| {
-                    SocketAddr::new(std::net::IpAddr::V4(ip), st.node.actual_listen_port())
-                });
-                let invite = st.node.generate_remote_invite(reachable);
+                let reachable: Vec<SocketAddr> = hs_discovery::all_lan_ipv4s()
+                    .into_iter()
+                    .map(|ip| {
+                        SocketAddr::new(std::net::IpAddr::V4(ip), st.node.actual_listen_port())
+                    })
+                    .collect();
+                let invite = st.node.generate_remote_invite(&reachable);
                 serde_json::to_string(&invite).unwrap_or_default()
             })
         })
@@ -407,6 +410,11 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeP
         Ok(hs_core::RemoteTarget::Direct(addr)) => {
             serde_json::json!({ "type": "direct", "address": addr.to_string() }).to_string()
         }
+        Ok(hs_core::RemoteTarget::DirectCandidates(addrs)) => serde_json::json!({
+            "type": "direct_candidates",
+            "addresses": addrs.iter().map(ToString::to_string).collect::<Vec<_>>()
+        })
+        .to_string(),
         Ok(hs_core::RemoteTarget::InviteCode(code)) => {
             serde_json::json!({ "type": "invite_code", "code": code }).to_string()
         }
@@ -447,6 +455,46 @@ pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeR
 
     let json = match handle {
         Some((runtime, node)) => match runtime.block_on(node.request_pair(addr)) {
+            Ok(peer) => serde_json::json!({ "ok": true, "peer": peer }).to_string(),
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
+        },
+        None => serde_json::json!({ "ok": false, "error": "Core is not started" }).to_string(),
+    };
+
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_nobrain_hollowsend_core_HollowSendBridge_nativeRequestPairCandidatesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_addrs_json: JString,
+) -> jstring {
+    let Ok(raw) = env
+        .get_string(&peer_addrs_json)
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return std::ptr::null_mut();
+    };
+    let Ok(addrs) = serde_json::from_str::<Vec<SocketAddr>>(&raw) else {
+        let err = serde_json::json!({ "ok": false, "error": "Invalid connection address list" })
+            .to_string();
+        return env
+            .new_string(err)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    };
+
+    let handle = state_lock().lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .map(|st| (Arc::clone(&st.runtime), Arc::clone(&st.node)))
+    });
+
+    let json = match handle {
+        Some((runtime, node)) => match runtime.block_on(node.request_pair_candidates(&addrs)) {
             Ok(peer) => serde_json::json!({ "ok": true, "peer": peer }).to_string(),
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }).to_string(),
         },

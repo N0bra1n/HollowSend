@@ -24,5 +24,6 @@ object HollowSendBridge {
     external fun nativeTrustPeerJson(deviceJson: String): Boolean
     external fun nativeParseRemoteTargetJson(input: String): String?
     external fun nativeRequestPairJson(peerAddr: String): String?
+    external fun nativeRequestPairCandidatesJson(peerAddrsJson: String): String?
     external fun nativeRespondToPair(requestId: String, accept: Boolean): Boolean
 }

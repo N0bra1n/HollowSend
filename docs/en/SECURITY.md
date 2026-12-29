@@ -12,6 +12,7 @@
 
 - Device identity private keys are serialized as hex in the configured identity file; the application does not encrypt that file. Protect the device account and its application data directory.
 - The file-backed trust store is JSON and is not encrypted by the application. Android stores these files under app-associated storage; the desktop uses its application configuration directory.
+- On Linux with `firewalld`, Desktop may request administrator approval once to add permanent TCP `48722` and LAN discovery rules. These firewall rules remain after the app exits so later launches do not require another password; remove them from `firewalld` if you no longer want HollowSend's ports allowed.
 - Signaling requests use plain TCP, not TLS. The signaling service can see invitation codes, device metadata, and reachable addresses. Do not send sensitive signaling traffic over an untrusted network without adding a protected transport.
 - The server's relay endpoint forwards raw TCP bytes and does not enforce that they are encrypted. The current desktop invitation flow does not use this relay endpoint. If relay support is integrated, clients must establish and authenticate the encrypted peer session through it.
 - The invitation resolver currently returns an address for direct connection. There is no ICE/STUN/TURN traversal, and remote connections may fail behind restrictive NATs or firewalls.

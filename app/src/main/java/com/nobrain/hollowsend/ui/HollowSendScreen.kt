@@ -170,7 +170,7 @@ fun HollowSendScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Scan this QR code or copy the link on the other device.",
+                        text = "Share this with the other device. When it connects, approve the pairing request here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -362,7 +362,7 @@ fun HollowSendScreen(
                                 OutlinedTextField(
                                     value = inviteCode,
                                     onValueChange = { inviteCode = it },
-                                    label = { Text("Paste link, code, or address") },
+                                    label = { Text("Paste invitation link or IP:port") },
                                     singleLine = true,
                                     modifier = Modifier.weight(1f)
                                 )
