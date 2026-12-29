@@ -1,14 +1,64 @@
-# HollowSend
+<p align="center">
+  <img src="docs/images/logo.svg" alt="HollowSend logo" width="128" />
+</p>
 
-HollowSend is a cross-platform peer-to-peer file-transfer application with a shared Rust core, an Android client (Kotlin + Jetpack Compose), and a Tauri 2 desktop client (React + TypeScript).
+<h1 align="center">HollowSend</h1>
 
-## Project status
+<p align="center">
+  Private, peer-to-peer file transfers across Android and desktop, powered by a shared <strong>Rust core</strong>.
+</p>
 
-The current source tree includes LAN peer discovery, authenticated TLS sessions, pairing approval, streaming and resumable file transfers with BLAKE3 integrity checks, Android JNI bindings, and a Linux-oriented desktop client. An optional self-hosted signaling server supports one-time invitations and has a raw TCP relay endpoint.
+<p align="center">
+  <strong>English</strong> · <a href="README.uk.md">Українська</a>
+</p>
 
-The desktop invitation flow currently resolves a peer address and connects directly; it does not fall back to the signaling server's relay endpoint. Connections across restrictive NATs are therefore not guaranteed. Windows builds have not been verified in this project.
+## Project Status
+
+HollowSend is under active development. The repository currently includes an Android app, a Tauri 2 desktop app, shared Rust networking/transfer crates, and an optional self-hosted signaling server.
+
+The desktop invitation flow resolves a peer address and connects directly. It does not yet fall back to the signaling server's relay endpoint, so connections across restrictive NATs are not guaranteed. Windows builds have not been verified in this project.
+
+## Features
+
+- **Peer discovery:** LAN discovery using mDNS/DNS-SD and UDP multicast/broadcast, with manual address entry.
+- **Authenticated pairing:** TLS sessions with channel-bound Ed25519 device authentication and explicit pairing approval.
+- **Streaming transfers:** Bounded chunks, progress events, cancellation, resume offsets, and BLAKE3 integrity verification.
+- **Android app:** Kotlin, Jetpack Compose, foreground transfer service, Storage Access Framework, and JNI bindings to the Rust core.
+- **Desktop app:** Tauri 2 backend with a React/TypeScript UI, native file dialogs, tray integration, and notifications.
+- **Optional signaling:** A self-hostable TCP service for expiring, single-use invitation codes. Its raw TCP relay endpoint is not yet integrated into the clients.
+
+## Requirements
+
+- Rust toolchain for the edition 2024 workspace (developed with Rust 1.101.0).
+- Node.js and pnpm for the Desktop frontend.
+- Android SDK platform/build tools for API 37; the app targets API 37 and supports API 27+. Gradle resolves its configured Java 25 daemon through the Foojay toolchain resolver.
+- Linux Tauri builds need WebKitGTK 4.1 development libraries and the other Tauri prerequisites for your distribution.
+
+The repository includes Android native libraries for `arm64-v8a` and `x86_64`. Rebuilding them requires Android NDK and `cargo-ndk`.
+
+## Tech Stack
+
+- **Core:** Rust, Tokio, rustls, Ed25519, BLAKE3
+- **Android:** Kotlin 2.2.10, Jetpack Compose, Material 3, JNI
+- **Desktop:** Tauri 2, React 19, TypeScript, Vite
+- **Build:** Gradle 9.6.0, Android Gradle Plugin 9.5.3, pnpm
+
+## Build & Checks
+
+Install the Desktop frontend dependencies, then run the Linux-oriented project check script:
+
+```bash
+(cd desktop && pnpm install --frozen-lockfile)
+./scripts/check-all.sh
+```
+
+The script runs Rust formatting, workspace tests and Clippy, the Desktop frontend build, and Android debug assembly/unit tests. For component-specific commands and platform prerequisites, see [Building HollowSend](docs/en/BUILDING.md).
 
 ## Documentation
 
-- **English:** [Architecture](docs/en/ARCHITECTURE.md) · [Security](docs/en/SECURITY.md) · [Protocol](docs/en/PROTOCOL.md) · [Building](docs/en/BUILDING.md) · [Contributing](docs/en/CONTRIBUTING.md) · [Roadmap](docs/en/DEVELOPMENT_ROADMAP.md)
-- **Українська:** [Головна](docs/uk/README.md) · [Архітектура](docs/uk/ARCHITECTURE.md) · [Безпека](docs/uk/SECURITY.md) · [Протокол](docs/uk/PROTOCOL.md) · [Збірка](docs/uk/BUILDING.md) · [Участь у розробці](docs/uk/CONTRIBUTING.md) · [Дорожня карта](docs/uk/DEVELOPMENT_ROADMAP.md)
+- [Architecture](docs/en/ARCHITECTURE.md) · [Security](docs/en/SECURITY.md) · [Protocol](docs/en/PROTOCOL.md) · [Building](docs/en/BUILDING.md) · [Contributing](docs/en/CONTRIBUTING.md) · [Roadmap](docs/en/DEVELOPMENT_ROADMAP.md)
+- Українською: [README](README.uk.md) · [Архітектура](docs/uk/ARCHITECTURE.md) · [Безпека](docs/uk/SECURITY.md) · [Протокол](docs/uk/PROTOCOL.md) · [Збірка](docs/uk/BUILDING.md) · [Участь у розробці](docs/uk/CONTRIBUTING.md) · [Дорожня карта](docs/uk/DEVELOPMENT_ROADMAP.md)
+
+## Security Notes
+
+Device identity keys and the file-backed trust store are stored locally without application-level encryption. Signaling uses plain TCP and exposes invitation codes and connection metadata to the signaling server. Review [Security](docs/en/SECURITY.md) before deploying or exposing the optional server.
